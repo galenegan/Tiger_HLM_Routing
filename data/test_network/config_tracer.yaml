@@ -1,0 +1,68 @@
+# Tracer test on the 786-link network. Generate the inputs first:
+#   python data/test_network/generate_tracer_inputs.py
+# Every hillslope delivers water at the same sediment concentration (1.0 kg/m^3 by default) and
+# the bed pathway is off, so the routed concentration should equal that value at every link once
+# the initial channel water has flushed. Check with tools/check_tracer.py.
+time:
+  start_date: 2017-01-01 00:00:00
+  calendar: "julian" # "no_leap" or "julian"
+
+solver:
+  rk4_level: 0
+  dt: 1.0
+  rtol: 1E-4
+  atol: 1E-6
+
+parameters:
+  filename: "./data/params.csv"
+
+sediment:
+  flag: 1
+  wide_channel: 1
+  params_file: "./data/test_network/sediment_params.csv"
+  hydraulics_file: "./data/test_network/outputs/hydraulics"
+  supply_folder: "./data/test_network/sed_supply/"
+  supply_varname: "sed_yield"
+  supply_id_varname: "LinkID"
+  supply_resolution: 60  # minutes; must equal runoff.resolution
+  rho_s: 2650.0
+  bed_source: 0  # tracer test: hillslope-sourced sediment only
+  hillslope_source: 1
+  sediment_series_filepath: "./data/test_network/outputs/sediment"
+
+initial_conditions:
+  flag: 0
+  # 1.0 m^3/s makes the first fixed-step RK4 step overshoot to negative discharge on the 71 m
+  # headwater links, which then stay at the 1e-8 floor for the whole chunk
+  initial_value: 1E-3
+  filename: ""
+  varname: ""
+  id_varname: ""
+
+boundary_conditions:
+  flag: 0
+  filename: ""
+  varname: ""
+  id_varname: ""
+  resolution: 0
+
+reservoir:
+  flag: 0
+  res_file: ''
+
+runoff:
+  folder: "./data/runoff/"
+  varname: "ro"
+  id_varname: "LinkID"
+  resolution: 60
+  chunk_size: 0  # one chunk per runoff file; two files exercise the store across a chunk boundary
+
+output:
+  flag: 1
+  level: 1
+  resolution: 60
+  link_list_filename: "0"
+  series_filepath: "./data/test_network/outputs/mytimeseries"
+  snapshot_filepath: './data/test_network/outputs/snapshot'
+  max_output: 0
+  max_output_filepath: './data/test_network/outputs/max_output'

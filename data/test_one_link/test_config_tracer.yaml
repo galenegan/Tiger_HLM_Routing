@@ -1,0 +1,69 @@
+# Tracer test on the one-link domain: data/test_config.yaml with the bed pathway off and outputs
+# prefixed tracer_. The supply (generate_test_supply.py) is runoff carrying 1.0 kg/m^3, so the
+# routed concentration should be 1.0 once the initial channel water has flushed.
+# Check with: python tools/check_tracer.py "data/test_one_link/outputs/tracer_sediment_conc_*.nc"
+time:
+  start_date: 2026-01-01 00:00:00
+  calendar: "julian" # "no_leap" or "julian"
+
+solver:
+  rk4_level: 0
+  dt: 1.0
+  rtol: 1E-4
+  atol: 1E-6
+
+parameters:
+  filename: "./data/test_one_link/params.csv"
+
+sediment:
+  flag: 1 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
+  wide_channel: 1  # 1 to use wide channel approximation; 0 to solve rootfinding problem for depth (more expensive)
+  params_file: "./data/test_one_link/sediment_params.csv"
+  hydraulics_file: "./data/test_one_link/outputs/tracer_hydraulics"
+  supply_folder: "./data/test_one_link/sed_supply/"  # hillslope yield NetCDF
+  supply_varname: "sed_yield"
+  supply_id_varname: "LinkID"
+  supply_resolution: 60  # minutes; must equal runoff.resolution
+  rho_s: 2650.0  # sediment density, kg/m^3
+  bed_source: 0  # tracer test: hillslope-sourced sediment only
+  hillslope_source: 1  # 0 disables hillslope supply pathway
+  sediment_series_filepath: "./data/test_one_link/outputs/tracer_sediment"
+  # Links without d50_mm get D50 from Tonina et al. (2026) using q_bf_m3s, or, when that is also
+  # blank, Q_bf = q_bf_area_coef * drain_area_km2^q_bf_area_exp (m^3/s). No default coefficients.
+  # q_bf_area_coef: 0.0
+  # q_bf_area_exp: 0.0
+
+initial_conditions:
+  flag: 0 # 0 for constant, 1 for netcdf
+  initial_value: 1E-3
+  filename: "" #only for flag 1
+  varname: "" #only for flag 1
+  id_varname: "" #only for flag 1
+
+boundary_conditions:
+  flag: 0 #0 no BC. 1 for netcdf of time series to use as parents
+  filename: ""
+  varname: "" #only for flag 1
+  id_varname: "" #only for flag 1
+  resolution: 0
+
+reservoir:
+  flag: 0 # 0 = no reservoirs, 1 use reservoirs
+  res_file: '' #list of IDs which have reservoirs
+
+runoff:
+  folder: "./data/test_one_link/runoff" # specify path to list of files
+  varname: "ro" #required if chunk_size > 0
+  id_varname: "LinkID" #required if chunk_size > 0
+  resolution: 60
+  chunk_size: 0  #Set to 0 to not chunk files. If > 0, it is the size of each chunk in resoluton. 
+
+output:
+  flag: 1 # 0 for no output, 1 for subset by level, 2 subset by list
+  level: 1 # only for flag 1
+  resolution: 15 # resolution in minutes (instantaneous output; 15 minute default)
+  link_list_filename: "0" # only for flag 2
+  series_filepath: "./data/test_one_link/outputs/tracer_mytimeseries" #creates timeseries_{time}.nc
+  snapshot_filepath: './data/test_one_link/outputs/tracer_snapshot' #create snapshot_{time}.nc
+  max_output: 1 # 0 for no max output, 1 for max output
+  max_output_filepath: './data/test_one_link/outputs/tracer_max_output' #create max_output_{time}.nc

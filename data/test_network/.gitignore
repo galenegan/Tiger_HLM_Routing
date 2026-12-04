@@ -1,0 +1,4 @@
+# Written by generate_tracer_inputs.py and by model runs
+sediment_params.csv
+sed_supply/
+outputs/
