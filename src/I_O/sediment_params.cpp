@@ -2,6 +2,7 @@
 #include "node_info.hpp"
 #include "../models/grain_size.hpp"
 #include "../models/hydraulics.hpp"
+#include "../utils/finite.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -51,6 +52,10 @@ void resolveD50(SedLinkParams& p, std::optional<double> d50_mm, std::optional<do
                 const BankfullAreaLaw& area_law, const std::string& csv_path) {
     const std::string where = "stream_id " + std::to_string(p.stream_id) + " in " + csv_path;
     if (d50_mm) {
+        if (!isFiniteValue(*d50_mm) || *d50_mm < 0.0) {
+            throw std::runtime_error(where + ": d50_mm must be finite and >= 0, got " +
+                                     std::to_string(*d50_mm));
+        }
         p.d50_mm = *d50_mm;
         p.d50_origin = D50Origin::Provided;
         p.q_bf_m3s = 0.0;
@@ -58,8 +63,8 @@ void resolveD50(SedLinkParams& p, std::optional<double> d50_mm, std::optional<do
         return;
     }
     if (q_bf_m3s) {
-        if (!(*q_bf_m3s > 0.0)) {
-            throw std::runtime_error(where + ": q_bf_m3s must be positive, got " +
+        if (!isFiniteValue(*q_bf_m3s) || !(*q_bf_m3s > 0.0)) {
+            throw std::runtime_error(where + ": q_bf_m3s must be finite and positive, got " +
                                      std::to_string(*q_bf_m3s));
         }
         p.q_bf_m3s = *q_bf_m3s;
@@ -69,11 +74,6 @@ void resolveD50(SedLinkParams& p, std::optional<double> d50_mm, std::optional<do
             throw std::runtime_error(where + " has neither d50_mm nor q_bf_m3s; set "
                                      "sediment.q_bf_area_coef and sediment.q_bf_area_exp to "
                                      "estimate Q_bf from drainage area");
-        }
-        if (!(p.drain_area_km2 > 0.0)) {
-            throw std::runtime_error(where + ": drain_area_km2 must be positive to estimate "
-                                     "Q_bf from drainage area, got " +
-                                     std::to_string(p.drain_area_km2));
         }
         p.q_bf_m3s = area_law.coef * std::pow(p.drain_area_km2, area_law.exp);
         p.d50_origin = D50Origin::QbfAreaLaw;
@@ -166,12 +166,31 @@ std::vector<SedLinkParams> loadSedLinkParams(const std::string& csv_path,
             p.next_stream_id = -1;
         }
 
+        // std::stod accepts cells such as "nan" and "inf", so every value is screened
+        const std::string where = "stream_id " + std::to_string(p.stream_id) + " in " + csv_path;
+        auto requirePositive = [&](double v, const char* name) {
+            if (!isFiniteValue(v) || !(v > 0.0)) {
+                throw std::runtime_error(where + ": " + name + " must be finite and positive, got " +
+                                         std::to_string(v));
+            }
+        };
+
         // direct mappings
         p.channel_slope = std::stod(fields[idx.at("channel_slope")]);
+        // Nonfinite slopes and the -9999 no-data value are floored like any slope below SLOPE_MIN
+        p.slope_floored = !isFiniteValue(p.channel_slope) || p.channel_slope < hydraulics::SLOPE_MIN;
+        if (p.slope_floored) p.channel_slope = hydraulics::SLOPE_MIN;
         p.channel_manning_n = std::stod(fields[idx.at("channel_manning_n")]);
+        requirePositive(p.channel_manning_n, "channel_manning_n");
         p.width_a = std::stod(fields[idx.at("width_a")]);
+        requirePositive(p.width_a, "width_a");
         p.width_b = std::stod(fields[idx.at("width_b")]);
+        if (!isFiniteValue(p.width_b)) {
+            throw std::runtime_error(where + ": width_b must be finite, got " +
+                                     std::to_string(p.width_b));
+        }
         p.drain_area_km2 = std::stod(fields[idx.at("drain_area_km2")]);
+        requirePositive(p.drain_area_km2, "drain_area_km2");
         resolveD50(p, optionalField(fields, idx, "d50_mm"), optionalField(fields, idx, "q_bf_m3s"),
                    area_law, csv_path);
 

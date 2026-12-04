@@ -23,6 +23,7 @@ struct SedLinkParams {
     D50Origin d50_origin;
     double q_bf_m3s;  // bankfull discharge used to estimate D50, m^3/s; 0 when D50 was provided
     double p_sand;    // sand-bed probability from the estimate; -1 when D50 was provided
+    bool slope_floored = false;  // channel_slope was not finite or below hydraulics::SLOPE_MIN
 };
 
 // Bankfull discharge as a power law of drainage area, Q_bf = coef * A_d^exp (m^3/s, A_d in
@@ -65,11 +66,16 @@ struct BankfullAreaLaw {
 //   stream_id,channel_slope,channel_manning_n,width_a,width_b,drain_area_km2,d50_mm,q_bf_m3s
 //   420558772,0.01,0.035,2.7,0.5,0.115,,0.156
 //
+// A channel_slope that is not finite or is below hydraulics::SLOPE_MIN (the -9999
+// no-data value included) is set to SLOPE_MIN and the link's slope_floored is set.
+//
 // Every link in node_map must appear exactly once. Throws std::runtime_error on
 // I/O or parse errors, a missing required column, a stream_id absent from the
-// routing network, a duplicate row, any network link missing from the file, a
-// provided q_bf_m3s that is not positive, or a link that needs the area law when
-// area_law.coef is not set or drain_area_km2 is not positive.
+// routing network, a duplicate row, any network link missing from the file,
+// channel_manning_n, width_a or drain_area_km2 not finite and positive, width_b
+// not finite, a provided d50_mm not finite or negative, a provided q_bf_m3s not
+// finite and positive, or a link that needs the area law when area_law.coef is
+// not set.
 // ─────────────────────────────────────────────────────────────────────────────
 std::vector<SedLinkParams> loadSedLinkParams(const std::string& csv_path,
                                              const std::unordered_map<size_t, NodeInfo>& node_map,

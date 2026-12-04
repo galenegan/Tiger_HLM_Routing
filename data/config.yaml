@@ -12,7 +12,7 @@ parameters:
   filename: "./data/params.csv"
 
 sediment:
-  flag: 1 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
+  flag: 0 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
   wide_channel: 1  # 1 to use wide channel approximation; 0 to solve rootfinding problem for depth (more expensive)
   params_file: "./data/sediment_params.csv"
   hydraulics_file: "./data/outputs/hydraulics"

@@ -1,5 +1,9 @@
 #include <mpi.h>
 
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+
 #include "build_info.hpp"
 #include "omp_info.hpp"
 #include "model_setup.hpp"
@@ -21,9 +25,14 @@ int main(int argc, char* argv[])
 
     if (rank == 0) printBuildInfo(); // Print build information
     setupOpenMP(); // Every rank: it sets the thread count, not just prints
-    ModelSetup setup = setupModel(argv[1]); // Set up the model using the provided configuration file
-    applyOmpSchedule(setup.config.omp_schedule, setup.config.omp_chunk); // Schedule for the link loop
-    runRouting(setup, rank, n_ranks); // Run the routing process
+    try {
+        ModelSetup setup = setupModel(argv[1]); // Set up the model using the provided configuration file
+        applyOmpSchedule(setup.config.omp_schedule, setup.config.omp_chunk); // Schedule for the link loop
+        runRouting(setup, rank, n_ranks); // Run the routing process
+    } catch (const std::exception& e) {
+        std::cerr << "Error on rank " << rank << ": " << e.what() << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
     if (rank == 0) printEndInfo(); // Print end information
 #ifdef USE_GPU_LEVEL0
     FreeLevel0GPU();

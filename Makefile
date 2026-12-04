@@ -129,7 +129,8 @@ SRC := src/main.cpp \
        src/I_O/config_loader.cpp \
        src/I_O/sediment_params.cpp \
        src/utils/time.cpp \
-       src/utils/level_timing.cpp
+       src/utils/level_timing.cpp \
+       src/utils/finite.cpp
 
 # ==== Object files in build dir ====
 OBJ := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(SRC))
@@ -187,4 +188,12 @@ check-mixed-store:
 	$(CXX) -O2 -std=c++17 -Isrc -o $(BIN_DIR)/check_mixed_store tools/check_mixed_store.cpp
 	./$(BIN_DIR)/check_mixed_store
 
-.PHONY: all clean config check-closures check-mixed-store
+# ==== Finiteness test, under the production flags ====
+# Built with the same CXXFLAGS as bin/routing, so it fails if those flags remove the NaN and
+# inf test that the input checks rely on.
+check-finite:
+	@mkdir -p $(BIN_DIR)
+	$(CXX) $(CXXFLAGS) -Isrc -o $(BIN_DIR)/check_finite tools/check_finite.cpp src/utils/finite.cpp
+	./$(BIN_DIR)/check_finite
+
+.PHONY: all clean config check-closures check-mixed-store check-finite

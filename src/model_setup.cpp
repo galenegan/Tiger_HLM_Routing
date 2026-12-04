@@ -45,6 +45,7 @@ static void printSedimentSummary(const ModelSetup& setup) {
     size_t n_sand = 0, n_slope_outside = 0, n_qbf_outside = 0, n_slope_floored = 0;
     std::vector<double> d50_est, p_sand_est;
     for (const SedLinkParams& link : setup.sed_params) {
+        if (link.slope_floored) ++n_slope_floored;
         if (link.d50_origin == D50Origin::Provided) {
             ++n_provided;
             continue;
@@ -53,7 +54,6 @@ static void printSedimentSummary(const ModelSetup& setup) {
         d50_est.push_back(link.d50_mm);
         p_sand_est.push_back(link.p_sand);
         if (link.p_sand > 0.5) ++n_sand;
-        if (link.channel_slope < hydraulics::SLOPE_MIN) ++n_slope_floored;
         const double slope = std::max(link.channel_slope, hydraulics::SLOPE_MIN);
         if (slope < grain_size::SLOPE_CAL_MIN || slope > grain_size::SLOPE_CAL_MAX) ++n_slope_outside;
         if (link.q_bf_m3s < grain_size::QBF_CAL_MIN || link.q_bf_m3s > grain_size::QBF_CAL_MAX) ++n_qbf_outside;
@@ -61,6 +61,8 @@ static void printSedimentSummary(const ModelSetup& setup) {
     std::cout << "  D50 source: " << n_provided << " link(s) from d50_mm, " << n_qbf_column
               << " estimated with q_bf_m3s, " << n_area_law << " estimated with Q_bf = "
               << c.q_bf_area_coef << " * A^" << c.q_bf_area_exp << std::endl;
+    std::cout << "  channel_slope not finite or below " << hydraulics::SLOPE_MIN
+              << ", set to that value: " << n_slope_floored << " link(s)" << std::endl;
     if (!d50_est.empty()) {
         auto spread = [](std::vector<double> v) {
             std::sort(v.begin(), v.end());
@@ -71,9 +73,7 @@ static void printSedimentSummary(const ModelSetup& setup) {
                   << " mm; sand-bed probability: " << spread(p_sand_est) << std::endl
                   << "    sand bed (P_s > 0.5): " << n_sand
                   << "; outside calibration range: slope " << n_slope_outside
-                  << ", Q_bf " << n_qbf_outside
-                  << "; slope floored at " << hydraulics::SLOPE_MIN << ": " << n_slope_floored
-                  << std::endl;
+                  << ", Q_bf " << n_qbf_outside << std::endl;
     }
 
     const SedLinkParams& p = setup.sed_params[0];

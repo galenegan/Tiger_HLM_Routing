@@ -27,6 +27,7 @@ using namespace boost::numeric::odeint;
 #include "models/RHS.hpp"
 #include "models/hydraulics.hpp"
 #include "utils/time.hpp"
+#include "utils/finite.hpp"
 #include "I_O/sediment_params.hpp"
 #include "utils/level_timing.hpp"
 #include "sediment.hpp"
@@ -934,7 +935,14 @@ static double ValidateSupplyChunkAndCalculateMass(const ModelSetup& setup, const
         const float* row = &supply.data[it->second * supply.nTime];
         double row_sum = 0.0;
         for (size_t t = 0; t < supply.nTime; ++t) {
-            row_sum += row[t];
+            const double value = row[t];
+            if (!isFiniteValue(value) || value < 0.0) {
+                throw std::runtime_error(
+                    "Chunk " + std::to_string(tc) + ": supply value " + std::to_string(value) +
+                    " at stream_id " + std::to_string(stream_id) + ", step " + std::to_string(t) +
+                    " of " + supply_file + "; supply must be finite and >= 0");
+            }
+            row_sum += value;
         }
         mass += row_sum * node.params[0] * dt_hr; // params[0] = A_h, m^2
     }
