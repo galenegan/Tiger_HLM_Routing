@@ -704,7 +704,7 @@ static void PrintHillslopeMassBalance(const ModelSetup& setup,
     std::cout << "  Hillslope sediment mass balance, chunk " << tc << ": supplied " << supplied
               << " kg = exported at outlets " << exported << " kg + change in channel store "
               << change << " kg; residual " << residual << " kg ("
-              << (supplied > 0.0 ? residual / supplied : 0.0) << " of supplied)" << std::endl;
+              << (supplied != 0.0 ? residual / supplied : 0.0) << " of supplied)" << std::endl;
 }
 
 void ProcessChunk(const ModelSetup& setup,
