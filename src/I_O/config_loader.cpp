@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 // Implementation of SimpleYamlParser methods
 
@@ -380,6 +381,24 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
 
     if ((config.sediment_flag) && (config.runoff_resolution != config.supply_resolution)) {
         throw std::runtime_error("Runoff resolution must equal supply resolution");
+    }
+    if (config.sediment_flag == 1) {
+        // Each supply step must cover whole routing steps, or supplied and routed mass differ
+        const double steps_per_supply = config.supply_resolution / config.dt;
+        if (steps_per_supply < 1.0 ||
+            std::abs(steps_per_supply - std::round(steps_per_supply)) > 1e-9 * steps_per_supply) {
+            throw std::runtime_error("sediment.supply_resolution (" +
+                                     std::to_string(config.supply_resolution) +
+                                     " min) must be a whole multiple of solver.dt (" +
+                                     std::to_string(config.dt) + " min)");
+        }
+    }
+    if (config.sediment_flag == 1 && config.hillslope_source == 1 &&
+        config.boundary_conditions_flag == 1) {
+        throw std::runtime_error(
+            "sediment.hillslope_source = 1 cannot be combined with boundary_conditions.flag = 1: "
+            "boundary inflow replaces the parents' water, and there is no boundary input for "
+            "hillslope-sourced sediment");
     }
 
     // Load output options

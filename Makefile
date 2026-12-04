@@ -181,4 +181,10 @@ check-closures:
 	$(CXX) -O2 -std=c++17 $(BOOST_CPPFLAGS) -Isrc -o $(BIN_DIR)/check_sediment_closures tools/check_sediment_closures.cpp
 	./$(BIN_DIR)/check_sediment_closures
 
-.PHONY: all clean config check-closures
+# ==== Mixed channel store checks ====
+check-mixed-store:
+	@mkdir -p $(BIN_DIR)
+	$(CXX) -O2 -std=c++17 -Isrc -o $(BIN_DIR)/check_mixed_store tools/check_mixed_store.cpp
+	./$(BIN_DIR)/check_mixed_store
+
+.PHONY: all clean config check-closures check-mixed-store

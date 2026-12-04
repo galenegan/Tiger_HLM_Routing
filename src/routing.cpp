@@ -280,10 +280,7 @@ void writeOutput(const ModelSetup& setup,
                 flux_out[idx] = sed.total_flux[src];
                 hillslope_flux_out[idx] = sed.hillslope_flux[src];
                 rouse_out[idx] = sed.rouse[src];
-                // Same interval-mean discharge that ComputeSedimentAtLevel uses
-                const double q_mean = MeanDischargeOverSupplyStep(results, link_index, n_steps, s,
-                    setup.config.supply_resolution, setup.config.dt);
-                conc_out[idx] = static_cast<float>(sed.total_flux[src] / q_mean);
+                conc_out[idx] = sed.conc[src];
             }
         }
 
@@ -678,6 +675,38 @@ private:
     std::future<RunoffData> pending_;
 };
 
+/**
+ * @brief Prints the hillslope-sourced sediment mass balance of one chunk:
+ * supplied = exported at the network outlets + change in the channel store.
+ * The residual is round-off when the routing is conservative.
+ * @param supplied Mass supplied by the hillslopes in this chunk, kg.
+ * @param store_before Total channel store at the start of the chunk, kg.
+ */
+static void PrintHillslopeMassBalance(const ModelSetup& setup,
+                                      const Partition& part,
+                                      const SedimentResults& sed,
+                                      double supplied,
+                                      double store_before,
+                                      size_t tc)
+{
+    // An outlet is a link that is no other link's parent
+    std::vector<char> has_child(setup.n_links, 0);
+    for (const auto& [index, node] : setup.node_map) {
+        for (size_t parent : node.parents) has_child[parent] = 1;
+    }
+    double exported = 0.0, store_after = 0.0;
+    for (size_t local = 0; local < part.n_owned(); ++local) {
+        store_after += sed.hillslope_store[local];
+        if (!has_child[part.global_of[local]]) exported += sed.hillslope_exported[local];
+    }
+    const double change = store_after - store_before;
+    const double residual = supplied - exported - change;
+    std::cout << "  Hillslope sediment mass balance, chunk " << tc << ": supplied " << supplied
+              << " kg = exported at outlets " << exported << " kg + change in channel store "
+              << change << " kg; residual " << residual << " kg ("
+              << (supplied > 0.0 ? residual / supplied : 0.0) << " of supplied)" << std::endl;
+}
+
 void ProcessChunk(const ModelSetup& setup,
                   const Partition& part,
                   BoundaryExchange& ex,
@@ -686,6 +715,7 @@ void ProcessChunk(const ModelSetup& setup,
                   std::vector<float>& q_final,
                   RunoffData& runoff,
                   const RunoffData& supply,
+                  double supplied_mass,
                   double read_seconds,
                   RunoffPrefetcher& prefetch,
                   std::vector<float>& results,
@@ -820,7 +850,10 @@ void ProcessChunk(const ModelSetup& setup,
     SendBoundaries(ex, results, n_steps, tc);
 
     // Calculating sediment results
+    double store_before = 0.0;
     if (setup.config.sediment_flag == 1) {
+        for (double m : sed.hillslope_store) store_before += m;
+
         sed.resize(part.n_owned(), runoff.nTime);
         for (const auto& [level, nodes_at_level] : setup.level_groups) {
             ComputeSedimentAtLevel(setup, part, supply, results, n_steps, nodes_at_level, sed);
@@ -831,6 +864,9 @@ void ProcessChunk(const ModelSetup& setup,
     std::chrono::duration<double> solve_elapsed = solve_end - solve_start ;
     std::cout << "  Total integration time: " << solve_elapsed.count() << " seconds" << std::endl;
     std::cout << "  Total boundary wait time: " << boundary_wait << " seconds" << std::endl;
+    if (setup.config.sediment_flag == 1 && setup.supply_info) {
+        PrintHillslopeMassBalance(setup, part, sed, supplied_mass, store_before, tc);
+    }
 
     // Append this chunk's per-level rows now, so a job that is killed part way through a
     // multi-chunk run still leaves the levels it did finish on disk.
@@ -940,6 +976,8 @@ void runRouting(const ModelSetup& setup, int rank, int n_ranks){
         }
     }
     SedimentResults sed;
+    // Channels start with no hillslope-sourced sediment; the store then carries across chunks
+    sed.hillslope_store.assign(part.n_owned(), 0.0);
 
     std::vector<float> q_final(part.n_owned()); //final value per owned link, local indices
 
@@ -1030,16 +1068,17 @@ void runRouting(const ModelSetup& setup, int rank, int n_ranks){
         // because it ran during the previous chunk's solve.
         auto [runoff, waited] = prefetch.take(tc, read_chunk);
         RunoffData supply{};
+        double supplied_mass = 0.0;
         if (setup.supply_info) {
             supply = read_supply(tc);
-            double mass = ValidateSupplyChunkAndCalculateMass(setup, part, runoff, supply, tc);
+            supplied_mass = ValidateSupplyChunkAndCalculateMass(setup, part, runoff, supply, tc);
             std::cout << "  Supplied sediment mass, chunk " << tc << ", rank " << part.rank
-                      << ": " << mass << " kg" << std::endl;
+                      << ": " << supplied_mass << " kg" << std::endl;
         }
         // Start the next read now, so it overlaps this chunk's integration.
         if (tc + 1 < setup.runoff_info.nchunks) prefetch.start(tc + 1, read_chunk);
-        ProcessChunk(setup, part, ex, tc, total_time_steps, q_final, runoff, supply, waited,
-                     prefetch, results[tc % n_results], graph, pending, profiler, sed);
+        ProcessChunk(setup, part, ex, tc, total_time_steps, q_final, runoff, supply, supplied_mass,
+                     waited, prefetch, results[tc % n_results], graph, pending, profiler, sed);
     }
     prefetch.stop();
     FinishBoundaries(ex);   // no message may still be in flight at MPI_Finalize
