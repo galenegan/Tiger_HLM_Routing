@@ -24,8 +24,8 @@ using namespace boost::numeric::odeint;
 #include "model_setup.hpp"
 #include "I_O/output_series.hpp"
 #include "I_O/inputs.hpp"
+#include "I_O/sediment_output.hpp"
 #include "models/RHS.hpp"
-#include "models/hydraulics.hpp"
 #include "utils/time.hpp"
 #include "utils/finite.hpp"
 #include "I_O/sediment_params.hpp"
@@ -35,6 +35,175 @@ using namespace boost::numeric::odeint;
 //--------------------------------------------------------------------------------------------------
 // Function Definitions
 //--------------------------------------------------------------------------------------------------
+/**
+ * @brief Stores each owned link's last value in q_final, the next chunk's initial condition,
+ * and writes it to the snapshot file.
+ * @param stream_ids Stream ID of each owned link, in local index order.
+ */
+static void WriteSnapshot(const ModelSetup& setup,
+                          const Partition& part,
+                          const std::vector<float>& results,
+                          size_t n_steps,
+                          std::vector<float>& q_final,
+                          const std::vector<int>& stream_ids,
+                          const std::string& time_string,
+                          const std::string& suffix,
+                          bool is_last_chunk)
+{
+    const size_t n_owned = part.n_owned();
+    std::cout << "  Writing final time step (snapshot) to netcdf...";
+    size_t last_step = n_steps - 1;
+//     std::cout << "  [writeOutput DEBUG] n_owned=" << n_owned
+//               << " n_steps=" << n_steps << " last_step=" << last_step << "\n";
+    for (size_t i_link = 0; i_link < n_owned; ++i_link) {
+        q_final[i_link] = results[i_link * n_steps + last_step];
+    }
+//     // Show first 10 level-0 links in q_final as written by writeOutput
+//     {
+//         size_t count = 0;
+//         for (size_t i_link = 0; i_link < n_owned && count < 10; ++i_link) {
+//             size_t global_idx = part.global_of[i_link];
+//             const NodeInfo& nd = setup.node_map.at(global_idx);
+//             if (nd.level == 0) {
+//                 std::cout << "    [q_final WRITE] local=" << i_link
+//                           << " global=" << global_idx
+//                           << " stream_id=" << nd.stream_id
+//                           << " q_final=" << q_final[i_link]
+//                           << " results[first]=" << results[i_link * n_steps + 0]
+//                           << " results[last]=" << results[i_link * n_steps + last_step]
+//                           << "\n";
+//                 count++;
+//             }
+//         }
+//         std::cout << std::flush;
+//     }
+    if (!setup.config.snapshot_per_year || is_last_chunk) {
+    std::string snapshot_filename = setup.config.snapshot_filepath + "_" + time_string + suffix + ".nc";
+    write_snapshot_netcdf(snapshot_filename, q_final.data(), stream_ids.data(), n_owned);
+    std::cout << "completed!" << std::endl;
+
+    }
+}
+
+/**
+ * @brief Writes each link's largest value in the chunk, for links at or above
+ * output.max_output_level.
+ */
+static void WriteMaximum(const ModelSetup& setup,
+                         const Partition& part,
+                         const std::vector<float>& results,
+                         size_t n_steps,
+                         const std::vector<int>& stream_ids,
+                         const std::string& time_string,
+                         const std::string& suffix)
+{
+    const size_t n_owned = part.n_owned();
+    std::cout << "  Writing maximum values to netcdf...";
+
+    std::vector<size_t> max_keep;
+    for (size_t i_link = 0; i_link < n_owned; ++i_link) {
+        size_t global_idx = part.global_of[i_link];
+        if (setup.node_map.at(global_idx).level >= setup.config.max_output_level) {
+            max_keep.push_back(i_link);
+        }
+    }
+
+    if (!max_keep.empty()) {
+        std::vector<float> max_results(max_keep.size(), 0.0f);
+        std::vector<int> max_stream_ids(max_keep.size());
+        #pragma omp parallel for
+        for (size_t j = 0; j < max_keep.size(); ++j) {
+            size_t i_link = max_keep[j];
+            float local_max = 0.0f;
+            for (size_t t = 0; t < n_steps; ++t) {
+                float val = results[i_link * n_steps + t];
+                if (val > local_max) {
+                    local_max = val;
+                }
+            }
+            max_results[j] = local_max;
+            max_stream_ids[j] = stream_ids[i_link];
+        }
+        std::string max_filename = setup.config.max_output_filepath + "_" + time_string + suffix + ".nc";
+        write_snapshot_netcdf(max_filename, max_results.data(), max_stream_ids.data(), max_keep.size());
+        std::cout << " completed!" << std::endl;
+    } else {
+        std::cout << " skipped (no links >= max_output_level on this rank)" << std::endl;
+    }
+}
+
+/**
+ * @brief Chooses the links written to the time series files (output.flag 1 or 2).
+ * @param keep_indices Filled with their LOCAL indices: a rank can only write series it computed.
+ * @param keep_links Filled with their stream IDs, in the same order.
+ */
+static void SelectSeriesLinks(const ModelSetup& setup,
+                              const Partition& part,
+                              std::vector<size_t>& keep_indices,
+                              std::vector<int>& keep_links)
+{
+    if (setup.config.output_flag == 1) {
+        std::cout << "Outputting subset by level >= " << setup.config.min_level << "...";
+        for (const auto& [id, node] : setup.node_map) {
+            if (node.level >= setup.config.min_level && part.owns(node.index)) {
+                keep_indices.push_back(part.local_of[node.index]);
+                keep_links.push_back(node.stream_id);
+            }
+        }
+    }
+    else if (setup.config.output_flag == 2) {
+        std::cout << "Outputting subset by list...";
+        for (const auto& [id, node] : setup.node_map) {
+            if (node.level > 0 && setup.save_info.stream_ids.count(node.stream_id)
+                && part.owns(node.index)) {
+                keep_indices.push_back(part.local_of[node.index]);
+                keep_links.push_back(node.stream_id);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Writes the discharge of the selected links every output.resolution minutes.
+ */
+static void WriteDischargeSeries(const ModelSetup& setup,
+                                 const std::vector<float>& results,
+                                 size_t n_steps,
+                                 const std::vector<size_t>& keep_indices,
+                                 const std::vector<int>& keep_links,
+                                 const std::vector<int>& sim_times,
+                                 const std::string& time_string,
+                                 const std::string& suffix)
+{
+    size_t n_keep_links = keep_indices.size();
+    // Number of steps to skip per output
+    size_t output_res_steps = static_cast<size_t>(setup.config.output_resolution / setup.config.dt);
+    size_t n_saved_steps = (n_steps + output_res_steps - 1) / output_res_steps;
+    std::vector<float> discharge_results(n_saved_steps * n_keep_links);
+
+    // Parallel nested loop with fixed indexing
+    #pragma omp parallel for
+    for (size_t i = 0; i < n_saved_steps; ++i) {
+        size_t t = i * output_res_steps;
+        if(t >= n_steps) t = n_steps - 1; // clamp to last step
+        for (size_t j = 0; j < n_keep_links; ++j) {
+            size_t link_index = keep_indices[j];
+            size_t idx = i * n_keep_links + j;
+            discharge_results[idx] = results[link_index * n_steps + t];
+        }
+    }
+
+    std::string series_filename = setup.config.series_filepath + "_" + time_string + suffix + ".nc";
+    write_timeseries_netcdf(series_filename,
+                           discharge_results.data(),
+                           sim_times.data(),
+                           keep_links.data(),
+                           n_saved_steps,
+                           n_keep_links,
+                           setup.config.calendar,
+                           time_string);
+}
+
 /**
  * @brief Writes the output results to netCDF files.
  * This function writes the final time step as a snapshot and also writes time series data based on user-defined criteria.
@@ -66,248 +235,34 @@ void writeOutput(const ModelSetup& setup,
     const std::string suffix = part.distributed()
         ? "_rank" + std::to_string(part.rank) : std::string();
 
-    //------------------------------- SNAPSHOT OUTPUT -----------------------------------------------------------------
-    std::cout << "  Writing final time step (snapshot) to netcdf...";
     std::vector<int> stream_ids(n_owned);
-    size_t last_step = n_steps - 1;
-//     std::cout << "  [writeOutput DEBUG] n_owned=" << n_owned
-//               << " n_steps=" << n_steps << " last_step=" << last_step << "\n";
     for (size_t i_link = 0; i_link < n_owned; ++i_link) {
-        q_final[i_link] = results[i_link * n_steps + last_step];
         stream_ids[i_link] = setup.node_map.at(part.global_of[i_link]).stream_id;
     }
-//     // Show first 10 level-0 links in q_final as written by writeOutput
-//     {
-//         size_t count = 0;
-//         for (size_t i_link = 0; i_link < n_owned && count < 10; ++i_link) {
-//             size_t global_idx = part.global_of[i_link];
-//             const NodeInfo& nd = setup.node_map.at(global_idx);
-//             if (nd.level == 0) {
-//                 std::cout << "    [q_final WRITE] local=" << i_link
-//                           << " global=" << global_idx
-//                           << " stream_id=" << nd.stream_id
-//                           << " q_final=" << q_final[i_link]
-//                           << " results[first]=" << results[i_link * n_steps + 0]
-//                           << " results[last]=" << results[i_link * n_steps + last_step]
-//                           << "\n";
-//                 count++;
-//             }
-//         }
-//         std::cout << std::flush;
-//     }
-    if (!setup.config.snapshot_per_year || is_last_chunk) {
-    std::string snapshot_filename = setup.config.snapshot_filepath + "_" + time_string + suffix + ".nc";
-    write_snapshot_netcdf(snapshot_filename, q_final.data(), stream_ids.data(), n_owned);
-    std::cout << "completed!" << std::endl;
 
-    }
-    // --------------------------------- MAXIMUM OUTPUT -----------------------------------------------------------
-    if( setup.config.max_output == 1) {
-        std::cout << "  Writing maximum values to netcdf...";
-
-        std::vector<size_t> max_keep;
-        for (size_t i_link = 0; i_link < n_owned; ++i_link) {
-            size_t global_idx = part.global_of[i_link];
-            if (setup.node_map.at(global_idx).level >= setup.config.max_output_level) {
-                max_keep.push_back(i_link);
-            }
-        }
-
-        if (!max_keep.empty()) {
-            std::vector<float> max_results(max_keep.size(), 0.0f);
-            std::vector<int> max_stream_ids(max_keep.size());
-            #pragma omp parallel for
-            for (size_t j = 0; j < max_keep.size(); ++j) {
-                size_t i_link = max_keep[j];
-                float local_max = 0.0f;
-                for (size_t t = 0; t < n_steps; ++t) {
-                    float val = results[i_link * n_steps + t];
-                    if (val > local_max) {
-                        local_max = val;
-                    }
-                }
-                max_results[j] = local_max;
-                max_stream_ids[j] = stream_ids[i_link];
-            }
-            std::string max_filename = setup.config.max_output_filepath + "_" + time_string + suffix + ".nc";
-            write_snapshot_netcdf(max_filename, max_results.data(), max_stream_ids.data(), max_keep.size());
-            std::cout << " completed!" << std::endl;
-        } else {
-            std::cout << " skipped (no links >= max_output_level on this rank)" << std::endl;
-        }
+    WriteSnapshot(setup, part, results, n_steps, q_final, stream_ids, time_string, suffix, is_last_chunk);
+    if (setup.config.max_output == 1) {
+        WriteMaximum(setup, part, results, n_steps, stream_ids, time_string, suffix);
     }
 
-
-    // --------------------------------- Time series output -----------------------------------------------------------
     if (setup.config.output_flag == 0) {
         std::cout << "No output requested." << std::endl;
         return;
     }
     std::cout << "  Writing time series to netcdf...";
-    
     std::vector<size_t> keep_indices;
     std::vector<int> keep_links;
-    // keep_indices holds LOCAL indices: a rank can only write series it computed.
-    if (setup.config.output_flag == 1) {
-        std::cout << "Outputting subset by level >= " << setup.config.min_level << "...";
-        for (const auto& [id, node] : setup.node_map) {
-            if (node.level >= setup.config.min_level && part.owns(node.index)) {
-                keep_indices.push_back(part.local_of[node.index]);
-                keep_links.push_back(node.stream_id);
-            }
-        }
-    }
-    else if (setup.config.output_flag == 2) {
-        std::cout << "Outputting subset by list...";
-        for (const auto& [id, node] : setup.node_map) {
-            if (node.level > 0 && setup.save_info.stream_ids.count(node.stream_id)
-                && part.owns(node.index)) {
-                keep_indices.push_back(part.local_of[node.index]);
-                keep_links.push_back(node.stream_id);
-            }
-        }
-    }
-
-
-    // Compact results based on keep_indices
-    size_t n_keep_links = keep_indices.size();
-    if (n_keep_links == 0) {
+    SelectSeriesLinks(setup, part, keep_indices, keep_links);
+    if (keep_indices.empty()) {
         std::cout << " skipped (no links >= min_level on this rank)" << std::endl;
         return;
     }
-    // Number of steps to skip per output
-    size_t output_res_steps = static_cast<size_t>(setup.config.output_resolution / setup.config.dt);
-    size_t n_saved_steps = (n_steps + output_res_steps - 1) / output_res_steps;
-    std::vector<float> discharge_results(n_saved_steps * n_keep_links);
-    std::vector<float> depth_results(n_saved_steps * n_keep_links);
-    std::vector<float> velocity_results(n_saved_steps * n_keep_links);
-    std::vector<float> ustar_results(n_saved_steps * n_keep_links);
-    std::vector<float> shields_results(n_saved_steps * n_keep_links);
-    std::vector<float> froude_results(n_saved_steps * n_keep_links);
 
-    // Parallel nested loop with fixed indexing
-    #pragma omp parallel for
-    for (size_t i = 0; i < n_saved_steps; ++i) {
-        size_t t = i * output_res_steps;
-        if(t >= n_steps) t = n_steps - 1; // clamp to last step
-        for (size_t j = 0; j < n_keep_links; ++j) {
-            size_t link_index = keep_indices[j];
-            size_t idx = i * n_keep_links + j;
-            discharge_results[idx] = results[link_index * n_steps + t];
-
-            if (setup.config.sediment_flag == 1) {
-
-                // keep_indices holds local indices; sed_params is indexed by global
-                // node.index, so map back before looking it up.
-                const auto& sed_params = setup.sed_params[part.global_of[link_index]];
-                hydraulics::HydraulicState hydraulic_state = hydraulics::computeHydraulics(
-                    discharge_results[idx],
-                    sed_params.channel_slope,
-                    sed_params.channel_manning_n,
-                    sed_params.width_a,
-                    sed_params.width_b,
-                    sed_params.drain_area_km2,
-                    sed_params.d50_mm,
-                    setup.config.rho_s,
-                    setup.config.wide_channel
-                    );
-                depth_results[idx] = hydraulic_state.depth;
-                velocity_results[idx] = hydraulic_state.velocity;
-                ustar_results[idx] = hydraulic_state.ustar;
-                shields_results[idx] = hydraulic_state.shields;
-                froude_results[idx] = hydraulic_state.froude;
-            }
-        }
-    }
-
-    // name is used for both the filename suffix and the NetCDF variable name
-    struct LabeledSeries{const std::vector<float>& data; const char* name; const char* long_name; const char* units;};
-
-    // Writing the discharge first
-    std::string series_filename = setup.config.series_filepath + "_" + time_string + suffix + ".nc";
-    write_timeseries_netcdf(series_filename,
-                           discharge_results.data(),
-                           sim_times.data(),
-                           keep_links.data(),
-                           n_saved_steps,
-                           n_keep_links,
-                           setup.config.calendar,
-                           time_string);
-
-    // And then each of the hydraulics outputs if requested
+    WriteDischargeSeries(setup, results, n_steps, keep_indices, keep_links, sim_times, time_string, suffix);
     if (setup.config.sediment_flag == 1) {
-
-        const LabeledSeries labeled[] = {
-        {depth_results,    "depth",    "Flow depth",         "m"},
-        {velocity_results, "velocity", "Mean flow velocity", "m/s"},
-        {ustar_results,    "ustar",    "Shear velocity",     "m/s"},
-        {shields_results,  "shields",  "Shields number",     "1"},
-        {froude_results,   "froude",   "Froude number",      "1"},
-        };
-
-        for (const auto& out : labeled) {
-            std::string hydro_series_filename = setup.config.hydraulics_file + "_" + out.name + "_" + time_string + suffix + ".nc";
-            write_timeseries_netcdf(hydro_series_filename,
-                                   out.data.data(),
-                                   sim_times.data(),
-                                   keep_links.data(),
-                                   n_saved_steps,
-                                   n_keep_links,
-                                   setup.config.calendar,
-                                   time_string,
-                                   0,
-                                   out.long_name,
-                                   out.units,
-                                   out.name
-                                   );
-        }
-    }
-
-    // Sediment output is on the supply grid rather than the output grid, so it gets its own loop
-    if (setup.config.sediment_flag == 1) {
-        const size_t n_sed = sed.n_sed_steps;
-        std::vector<float> flux_out(n_sed * n_keep_links);
-        std::vector<float> conc_out(n_sed * n_keep_links);
-        std::vector<float> hillslope_flux_out(n_sed * n_keep_links);
-        std::vector<float> rouse_out(n_sed * n_keep_links);
-        std::vector<int> sed_times(n_sed);
-
-        for (size_t s = 0; s < n_sed; ++s) {
-            sed_times[s] = static_cast<int>(s * setup.config.supply_resolution);
-            for (size_t j = 0; j < n_keep_links; ++j) {
-                const size_t link_index = keep_indices[j];
-                const size_t src = link_index * n_sed + s;
-                const size_t idx = s * n_keep_links + j;
-                flux_out[idx] = sed.total_flux[src];
-                hillslope_flux_out[idx] = sed.hillslope_flux[src];
-                rouse_out[idx] = sed.rouse[src];
-                conc_out[idx] = sed.conc[src];
-            }
-        }
-
-        const LabeledSeries sed_labeled[] = {
-            {flux_out,           "total_flux",     "Total suspended sediment flux",             "kg/s"},
-            {hillslope_flux_out, "hillslope_flux", "Hillslope-sourced suspended sediment flux", "kg/s"},
-            {rouse_out,          "rouse",          "Rouse number",                              "1"},
-            {conc_out,           "conc",           "Total suspended sediment concentration",    "kg/m^3"},
-        };
-
-        for (const auto& out : sed_labeled) {
-            std::string sed_series_filename = setup.config.sediment_series_filepath + "_" + out.name + "_" + time_string + suffix + ".nc";
-            write_timeseries_netcdf(sed_series_filename,
-                                   out.data.data(),
-                                   sed_times.data(),
-                                   keep_links.data(),
-                                   n_sed,
-                                   n_keep_links,
-                                   setup.config.calendar,
-                                   time_string,
-                                   0,
-                                   out.long_name,
-                                   out.units,
-                                   out.name
-                                   );
-        }
+        WriteHydraulicsSeries(setup, part, results, n_steps, keep_indices, keep_links, sim_times,
+                              time_string, suffix);
+        WriteSedimentSeries(setup, sed, keep_indices, keep_links, time_string, suffix);
     }
 
     std::cout << "completed!" << std::endl;
@@ -855,7 +810,7 @@ void ProcessChunk(const ModelSetup& setup,
     if (setup.config.sediment_flag == 1) {
         for (double m : sed.hillslope_store) store_before += m;
 
-        sed.resize(part.n_owned(), runoff.nTime);
+        sed.resize(part.n_owned(), SupplyStepCount(t_final, setup.config.supply_resolution));
         for (const auto& [level, nodes_at_level] : setup.level_groups) {
             ComputeSedimentAtLevel(setup, part, supply, results, n_steps, nodes_at_level, sed);
         }
@@ -976,12 +931,15 @@ void runRouting(const ModelSetup& setup, int rank, int n_ranks){
     Partition part = LoadPartition(setup.n_links, setup.config.mpi_partition_file,
                                    rank, n_ranks, setup.config.parameters_file);
 
-    if (setup.config.sediment_flag == 1) {
-        if (part.distributed()) {
-            std::cerr << "Error: sediment_flag = 1 is not supported with more than one MPI rank. "
-            << "Run on one rank or set sediment_flag = 0." << std::endl;
-            exit(EXIT_FAILURE);
-        }
+    // The sediment pass reads each parent's hillslope-sourced concentration and discharge from
+    // this rank's arrays (ComputeSedimentAtLevel); a parent on another rank is not there, and
+    // nothing yet sends those series between ranks.
+    if (setup.config.sediment_flag == 1 && part.distributed()) {
+        throw std::runtime_error(
+            "sediment.flag = 1 runs on one MPI rank only, but this run has " +
+            std::to_string(part.n_ranks) + ": hillslope-sourced sediment is passed from parent "
+            "to child links within a rank and is not yet exchanged between ranks. Run on one "
+            "rank, or set sediment.flag = 0.");
     }
     SedimentResults sed;
     // Channels start with no hillslope-sourced sediment; the store then carries across chunks

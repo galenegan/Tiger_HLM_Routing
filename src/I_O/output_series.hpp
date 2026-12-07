@@ -4,6 +4,7 @@
 #include <string>
 #include <iostream>
 #include <unordered_set>
+#include <vector>
 
 
 /**
@@ -41,6 +42,30 @@ void write_timeseries_netcdf(const std::string& filename,
                         const char* long_name = "Discharge",
                         const char* units = "m^3/s",
                         const char* var_name = "outputs");
+
+// One variable of a multi-variable time series file
+struct SeriesVariable {
+    const char* name;       // NetCDF variable name
+    const char* long_name;
+    const char* units;
+    const float* data;      // n_steps x n_links, time-major like write_timeseries_netcdf
+};
+
+/**
+ * @brief Write several time series on the same links and times to one NetCDF file, one
+ * variable each, with the LinkID and time coordinates written once.
+ *
+ * Arguments are as for write_timeseries_netcdf; `variables` replaces the single results array.
+ */
+void write_multivar_timeseries_netcdf(const std::string& filename,
+                                      const std::vector<SeriesVariable>& variables,
+                                      const int* time_vals,
+                                      const int* linkid_vals,
+                                      int n_steps,
+                                      int n_links,
+                                      const std::string& calendar_str,
+                                      const std::string& time_string,
+                                      int compression_level = 0);
 
 /**
  * @brief Write only the final time step of a results 2D array to a NetCDF file (no time dimension).

@@ -3,7 +3,11 @@
 
 // C++ standard libraries
 #include <algorithm>
+#include <cmath>
+#include <iomanip>
 #include <iostream>         // For std::cout, std::endl
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,9 +23,17 @@
 #include "models/sediment_closures.hpp"
 
 
+// "min / median / max" of v, to 4 significant figures
+static std::string spread(std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    std::ostringstream out;
+    out << std::setprecision(4) << v.front() << " / " << v[v.size() / 2] << " / " << v.back();
+    return out.str();
+}
+
 /**
- * @brief Prints the parsed sediment config, where each link's D50 came from with the spread of
- * the estimated values, and the derived grain properties of the link with node index 0.
+ * @brief Prints the parsed sediment config, where each link's D50 came from, and the spread over
+ * the network of each per-link value and of the grain properties derived from D50.
  */
 static void printSedimentSummary(const ModelSetup& setup) {
     const ModelConfig& c = setup.config;
@@ -44,7 +56,19 @@ static void printSedimentSummary(const ModelSetup& setup) {
     size_t n_provided = 0, n_qbf_column = 0, n_area_law = 0;
     size_t n_sand = 0, n_slope_outside = 0, n_qbf_outside = 0, n_slope_floored = 0;
     std::vector<double> d50_est, p_sand_est;
+    std::vector<double> slopes, roughness, areas, widths, d50s;
+    std::vector<double> settling, d_star, shields_crit;  // links with d50_mm > 0
     for (const SedLinkParams& link : setup.sed_params) {
+        slopes.push_back(link.channel_slope);
+        roughness.push_back(link.channel_manning_n);
+        areas.push_back(link.drain_area_km2);
+        widths.push_back(link.channel_width);
+        d50s.push_back(link.d50_mm);
+        if (link.d50_mm > 0.0) {
+            settling.push_back(sediment::settlingVelocity(link.d50_mm, c.rho_s));
+            d_star.push_back(sediment::dStar(link.d50_mm, c.rho_s));
+            shields_crit.push_back(sediment::criticalShields(link.d50_mm, c.rho_s));
+        }
         if (link.slope_floored) ++n_slope_floored;
         if (link.d50_origin == D50Origin::Provided) {
             ++n_provided;
@@ -64,11 +88,6 @@ static void printSedimentSummary(const ModelSetup& setup) {
     std::cout << "  channel_slope not finite or below " << hydraulics::SLOPE_MIN
               << ", set to that value: " << n_slope_floored << " link(s)" << std::endl;
     if (!d50_est.empty()) {
-        auto spread = [](std::vector<double> v) {
-            std::sort(v.begin(), v.end());
-            return std::to_string(v.front()) + " / " + std::to_string(v[v.size() / 2]) + " / " +
-                   std::to_string(v.back());
-        };
         std::cout << "  Estimated D50 (Tonina et al. 2026), min / median / max: " << spread(d50_est)
                   << " mm; sand-bed probability: " << spread(p_sand_est) << std::endl
                   << "    sand bed (P_s > 0.5): " << n_sand
@@ -76,15 +95,74 @@ static void printSedimentSummary(const ModelSetup& setup) {
                   << ", Q_bf " << n_qbf_outside << std::endl;
     }
 
-    const SedLinkParams& p = setup.sed_params[0];
-    std::cout << "  Link at node index 0 (stream_id " << p.stream_id << "):"
-              << " d50_mm " << p.d50_mm;
-    if (p.d50_mm > 0.0) {
-        std::cout << ", settling velocity " << sediment::settlingVelocity(p.d50_mm, c.rho_s) << " m/s"
-                  << ", D* " << sediment::dStar(p.d50_mm, c.rho_s)
-                  << ", critical Shields " << sediment::criticalShields(p.d50_mm, c.rho_s);
+    std::cout << "  Per-link values, min / median / max over " << setup.sed_params.size()
+              << " link(s):" << std::endl
+              << "    channel_slope (m/m): " << spread(slopes) << std::endl
+              << "    channel_manning_n (s/m^(1/3)): " << spread(roughness) << std::endl
+              << "    drain_area_km2: " << spread(areas) << std::endl
+              << "    channel width (m): " << spread(widths) << std::endl
+              << "    d50_mm: " << spread(d50s) << "; " << (d50s.size() - settling.size())
+              << " link(s) with d50_mm 0 have no bed pathway" << std::endl;
+    if (!settling.empty()) {
+        std::cout << "    over the " << settling.size() << " link(s) with d50_mm > 0:" << std::endl
+                  << "      settling velocity (m/s): " << spread(settling) << std::endl
+                  << "      D*: " << spread(d_star) << std::endl
+                  << "      critical Shields number: " << spread(shields_crit) << std::endl;
     }
-    std::cout << std::endl;
+}
+
+
+/**
+ * @brief Warns when the initial discharge makes the first fixed-step RK4 step unstable.
+ *
+ * Linearized about the initial value q0 with no inflow, the routing equation
+ * dq/dt = c q^lambda (inflow - q), with c = 60 v0 / ((1 - lambda) L) per minute (SolveLink, RHS),
+ * has d(dq/dt)/dq = -(1 + lambda) c q0^lambda. One RK4 step of length dt is stable while
+ * dt (1 + lambda) c q0^lambda <= 2.785, where |1 + z + z^2/2 + z^3/6 + z^4/24| = 1 on the negative
+ * real axis. Past that, short headwater links overshoot to negative discharge on the first step
+ * and then stay at the 1e-8 floor for the rest of the chunk. Inflow lowers the factor, so a link
+ * named here may still come through its actual first step.
+ */
+static void warnUnstableFirstRK4Step(const ModelSetup& setup) {
+    constexpr double RK4_STABILITY_LIMIT = 2.785;
+    const ModelConfig& c = setup.config;
+    size_t n_rk4 = 0, n_unstable = 0;
+    int worst_id = 0;
+    double worst_factor = 0.0, worst_q0 = 0.0;
+    double q0_stable = std::numeric_limits<double>::infinity();  // largest q0 stable on every RK4 link
+    for (const auto& [index, node] : setup.node_map) {
+        // Integrated with RK4, by the same test as SolveLink
+        if (node.level > static_cast<size_t>(c.rk4_level)) continue;
+        ++n_rk4;
+        const double L = node.params[1];
+        const double lambda = node.params[2];
+        const double v0 = node.params[3];
+        const double rate = 60.0 * v0 / ((1.0 - lambda) * L);  // per minute
+        const double q0 = std::max(static_cast<double>(setup.uini(node.stream_id)), 1e-8);
+        const double factor = c.dt * (1.0 + lambda) * rate * std::pow(q0, lambda);
+        if (lambda > 0.0) {
+            q0_stable = std::min(q0_stable, std::pow(RK4_STABILITY_LIMIT / (c.dt * (1.0 + lambda) * rate),
+                                                     1.0 / lambda));
+        }
+        if (factor > RK4_STABILITY_LIMIT) {
+            ++n_unstable;
+            if (factor > worst_factor) {
+                worst_factor = factor;
+                worst_id = node.stream_id;
+                worst_q0 = q0;
+            }
+        }
+    }
+    if (n_unstable == 0) return;
+    std::cerr << "Warning: from the initial discharge, the first RK4 step is unstable on "
+              << n_unstable << " of the " << n_rk4 << " link(s) solved with fixed-step RK4 "
+              << "(level <= solver.rk4_level). Their discharge can go negative and stay at the "
+              << "1e-8 m^3/s floor for the first chunk." << std::endl
+              << "  Worst: stream_id " << worst_id << ", initial discharge " << worst_q0
+              << " m^3/s, dt * |d(dq/dt)/dq| = " << worst_factor << " (stable up to "
+              << RK4_STABILITY_LIMIT << ")." << std::endl
+              << "  An initial discharge at or below " << q0_stable
+              << " m^3/s is stable on every RK4 link." << std::endl;
 }
 
 
@@ -133,6 +211,7 @@ ModelSetup setupModel(const char* config_path) {
                                      setup.config.initial_conditions_id_varname,
                                      setup.n_links);
     std::cout << "completed!" << std::endl;
+    warnUnstableFirstRK4Step(setup);
 
     //read boundary conditions from file if they exist
     std::cout << "Loading boundary condition...";

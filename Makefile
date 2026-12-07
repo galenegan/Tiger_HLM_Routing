@@ -128,6 +128,7 @@ SRC := src/main.cpp \
        src/I_O/inputs.cpp \
        src/I_O/config_loader.cpp \
        src/I_O/sediment_params.cpp \
+       src/I_O/sediment_output.cpp \
        src/utils/time.cpp \
        src/utils/level_timing.cpp \
        src/utils/finite.cpp

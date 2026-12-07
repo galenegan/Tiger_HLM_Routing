@@ -45,13 +45,13 @@ bool close(double value, double reference, double rel_tol) {
 }
 
 hydraulics::HydraulicState hydraulicsAt(double q, double slope, double d50_mm, bool wide) {
-    return hydraulics::computeHydraulics(q, slope, MANNING_N, WIDTH_A, WIDTH_B,
-                                         DRAIN_AREA_KM2, d50_mm, RHO_S, wide);
+    const hydraulics::Channel channel{slope, MANNING_N,
+                                      hydraulics::solveWidth(WIDTH_A, WIDTH_B, DRAIN_AREA_KM2), d50_mm};
+    return hydraulics::computeHydraulics(q, channel, RHO_S, wide);
 }
 
 // Flux is zero below the entrainment threshold, positive above it, and nondecreasing in Q
 void sweepDischarge(bool wide) {
-    const double B = hydraulics::solveWidth(WIDTH_A, WIDTH_B, DRAIN_AREA_KM2);
     std::printf("\nDischarge sweep, %s depth\n", wide ? "wide-channel" : "rectangular");
     std::printf("%11s %11s %11s %11s %5s %9s %9s %11s %9s %11s\n",
                 "Q m3/s", "h m", "theta", "theta'", "susp", "Rouse", "Z'", "c_ref",
@@ -62,7 +62,7 @@ void sweepDischarge(bool wide) {
     for (int k = 0; k <= 56; ++k) {  // 1e-6 to 10 m^3/s, 8 per decade
         const double q = std::pow(10.0, -6.0 + k / 8.0);
         const auto hs = hydraulicsAt(q, SLOPE, D50_MM, wide);
-        const auto f = sediment::bedSourcedSuspension(hs, B, D50_MM, RHO_S);
+        const auto f = sediment::bedSourcedSuspension(hs, D50_MM, RHO_S);
         std::printf("%11.4e %11.4e %11.4e %11.4e %5d %9.4f %9.4f %11.4e %9.4f %11.4e\n",
                     q, hs.depth, hs.shields, f.shields_grain, f.suspending, f.rouse,
                     f.z_prime, f.c_ref, f.ustar_grain, f.flux);
@@ -98,15 +98,15 @@ void checkEdgeCases() {
     for (bool wide : {true, false}) {
         for (const auto& c : cases) {
             const auto hs = hydraulicsAt(c.q, c.slope, c.d50_mm, wide);
-            const auto f = sediment::bedSourcedSuspension(hs, B, c.d50_mm, RHO_S);
+            const auto f = sediment::bedSourcedSuspension(hs, c.d50_mm, RHO_S);
             const bool ok = finite(hs) && finite(f) && f.flux >= 0.0;
             std::printf("  %-10s %-12s flux %11.4e  %s\n", c.label,
                         wide ? "wide" : "rectangular", f.flux, ok ? "ok" : "FAIL");
             check(ok, c.label, c.q);
         }
     }
-    const hydraulics::HydraulicState still{0.0, 0.0, 0.0, 0.0, 0.0};
-    const auto f = sediment::bedSourcedSuspension(still, B, D50_MM, RHO_S);
+    const hydraulics::HydraulicState still{0.0, 0.0, 0.0, 0.0, 0.0, B};
+    const auto f = sediment::bedSourcedSuspension(still, D50_MM, RHO_S);
     const bool ok = finite(f) && f.flux >= 0.0;
     std::printf("  %-23s flux %11.4e  %s\n", "ustar = 0, depth = 0", f.flux, ok ? "ok" : "FAIL");
     check(ok, "ustar = 0, depth = 0", 0.0);
@@ -119,7 +119,7 @@ void checkPlateau() {
     const double rel_tol = 1e-4;
     const double B = hydraulics::solveWidth(WIDTH_A, WIDTH_B, DRAIN_AREA_KM2);
     const auto hs = hydraulicsAt(Q_PLATEAU, SLOPE, D50_MM, true);
-    const auto f = sediment::bedSourcedSuspension(hs, B, D50_MM, RHO_S);
+    const auto f = sediment::bedSourcedSuspension(hs, D50_MM, RHO_S);
     const double ws = sediment::settlingVelocity(D50_MM, RHO_S);
     const double d_star = sediment::dStar(D50_MM, RHO_S);
     const double theta_c = sediment::criticalShields(D50_MM, RHO_S);

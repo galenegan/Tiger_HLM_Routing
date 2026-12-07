@@ -29,6 +29,11 @@ struct SedimentResults {
     void resize(size_t n_owned, size_t n_steps_sed);
 };
 
+// Supply steps covering a chunk of chunk_minutes. The last one is partial when
+// supply_resolution does not divide the chunk, which happens only with the hillslope
+// pathway off: with it on, supply_resolution equals runoff.resolution.
+size_t SupplyStepCount(size_t chunk_minutes, int supply_resolution);
+
 // Routing steps [first, end) that make up supply step s, i.e. the steps in
 // [s * supply_resolution, (s + 1) * supply_resolution) minutes. At least one step.
 std::pair<size_t, size_t> SupplyStepRange(

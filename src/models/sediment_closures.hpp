@@ -140,7 +140,7 @@ namespace sediment {
         return 2.5 * std::pow(r, 0.8) * std::pow(c_ref / C_MAX, 0.4);
     }
 
-    inline BedSourcedFlux bedSourcedSuspension(const hydraulics::HydraulicState& hs, double B, double d50_mm, double rho_s) {
+    inline BedSourcedFlux bedSourcedSuspension(const hydraulics::HydraulicState& hs, double d50_mm, double rho_s) {
         // Suspended sediment flux
 
         BedSourcedFlux flux{};
@@ -199,7 +199,7 @@ namespace sediment {
             c_log_integral += w * c * log_term * dz; // kg / m^2
         }
 
-        flux.flux = (flux.ustar_grain / KAPPA) * c_log_integral * B; // multiply by width to get kg / s
+        flux.flux = (flux.ustar_grain / KAPPA) * c_log_integral * hs.width; // multiply by width to get kg / s
         flux.c_ref = c_ref;
         flux.z_prime = Z_prime;
 

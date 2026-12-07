@@ -13,13 +13,15 @@ parameters:
 
 sediment:
   flag: 0 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
-  wide_channel: 1  # 1 to use wide channel approximation; 0 to solve rootfinding problem for depth (more expensive)
+  wide_channel: 0  # 0 (default) solves Manning's equation for a rectangular channel; 1 uses the wide-channel approximation (depth << width)
   params_file: "./data/sediment_params.csv"
   hydraulics_file: "./data/outputs/hydraulics"
 
 initial_conditions:
   flag: 0 # 0 for constant, 1 for netcdf
-  initial_value: 1.0
+  # Larger values make the first fixed-step RK4 step overshoot to negative discharge on short
+  # headwater links, which then stay at the 1e-8 floor for the chunk; the run warns when this applies
+  initial_value: 1E-3
   filename: "" #only for flag 1
   varname: "" #only for flag 1
   id_varname: "" #only for flag 1

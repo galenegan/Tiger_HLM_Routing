@@ -17,12 +17,21 @@ namespace hydraulics {
     const double SLOPE_MIN = 1e-5; // m/m
     const double WIDTH_MIN = 0.5; // m
 
+    // Properties of one link's channel that do not change in time
+    struct Channel {
+        double slope;      // bed slope, m/m
+        double manning_n;  // Manning roughness, s/m^(1/3)
+        double width;      // m, from solveWidth (at least WIDTH_MIN)
+        double d50_mm;     // median bed grain size, mm; 0 when there is none
+    };
+
     struct HydraulicState {
         double depth;
         double velocity;
         double ustar;
         double shields;
         double froude;
+        double width;  // m, the channel width the state was computed for
     };
 
     inline double solveWidth(double width_a, double width_b, double drain_area_km2) {
@@ -57,20 +66,19 @@ namespace hydraulics {
         }
     }
 
-    inline HydraulicState computeHydraulics(double q, double slope, double n, double width_a, double width_b, double drain_area_km2, double d50_mm, double rho_s, bool wide_channel) {
+    inline HydraulicState computeHydraulics(double q, const Channel& channel, double rho_s, bool wide_channel) {
         HydraulicState state;
         double safe_q = std::max(q, Q_MIN);
-        double safe_slope = std::max(slope, SLOPE_MIN);
-        double B = solveWidth(width_a, width_b, drain_area_km2);
-        double safe_B = std::max(B, WIDTH_MIN);
-        double h = solveDepth(safe_q, safe_slope, n, safe_B, wide_channel);
-        double v = safe_q / (h * safe_B);
+        double safe_slope = std::max(channel.slope, SLOPE_MIN);
+        double B = channel.width;
+        double h = solveDepth(safe_q, safe_slope, channel.manning_n, B, wide_channel);
+        double v = safe_q / (h * B);
         double ustar = std::sqrt(g * h * safe_slope);
         double froude = v / std::sqrt(g * h);
         double gamma_sed = (rho_s - RHO_W) / RHO_W;
 
         // Shields is undefined without a grain size; report 0 rather than inf/NaN.
-        double d50_m = d50_mm / 1000.0;
+        double d50_m = channel.d50_mm / 1000.0;
         double shields = (d50_m > 0.0)
                        ? std::pow(ustar, 2.0) / (gamma_sed * g * d50_m)
                        : 0.0;
@@ -80,6 +88,7 @@ namespace hydraulics {
         state.ustar = ustar;
         state.froude = froude;
         state.shields = shields;
+        state.width = B;
 
         return state;
     }

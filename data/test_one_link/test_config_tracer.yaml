@@ -1,7 +1,8 @@
 # Tracer test on the one-link domain: data/test_config.yaml with the bed pathway off and outputs
 # prefixed tracer_. The supply (generate_test_supply.py) is runoff carrying 1.0 kg/m^3, so the
 # routed concentration should be 1.0 once the initial channel water has flushed.
-# Check with: python tools/check_tracer.py "data/test_one_link/outputs/tracer_sediment_conc_*.nc"
+# Check with: python tools/check_tracer.py "data/test_one_link/outputs/tracer_sediment_2*.nc" \
+#     --params data/test_one_link/params.csv --spinup-hours 13
 time:
   start_date: 2026-01-01 00:00:00
   calendar: "julian" # "no_leap" or "julian"
@@ -17,13 +18,13 @@ parameters:
 
 sediment:
   flag: 1 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
-  wide_channel: 1  # 1 to use wide channel approximation; 0 to solve rootfinding problem for depth (more expensive)
+  wide_channel: 0  # 0 (default) solves Manning's equation for a rectangular channel; 1 uses the wide-channel approximation (depth << width)
   params_file: "./data/test_one_link/sediment_params.csv"
   hydraulics_file: "./data/test_one_link/outputs/tracer_hydraulics"
   supply_folder: "./data/test_one_link/sed_supply/"  # hillslope yield NetCDF
   supply_varname: "sed_yield"
   supply_id_varname: "LinkID"
-  supply_resolution: 60  # minutes; must equal runoff.resolution
+  supply_resolution: 60  # minutes; interval of the sediment output; must equal runoff.resolution when hillslope_source is 1
   rho_s: 2650.0  # sediment density, kg/m^3
   bed_source: 0  # tracer test: hillslope-sourced sediment only
   hillslope_source: 1  # 0 disables hillslope supply pathway

@@ -2,7 +2,9 @@
 #   python data/test_network/generate_tracer_inputs.py
 # Every hillslope delivers water at the same sediment concentration (1.0 kg/m^3 by default) and
 # the bed pathway is off, so the routed concentration should equal that value at every link once
-# the initial channel water has flushed. Check with tools/check_tracer.py.
+# the initial channel water has flushed. Check with:
+#   python tools/check_tracer.py "data/test_network/outputs/sediment_2*.nc" \
+#       --params data/params.csv --spinup-hours 240
 time:
   start_date: 2017-01-01 00:00:00
   calendar: "julian" # "no_leap" or "julian"
@@ -18,13 +20,13 @@ parameters:
 
 sediment:
   flag: 1
-  wide_channel: 1
+  wide_channel: 0
   params_file: "./data/test_network/sediment_params.csv"
   hydraulics_file: "./data/test_network/outputs/hydraulics"
   supply_folder: "./data/test_network/sed_supply/"
   supply_varname: "sed_yield"
   supply_id_varname: "LinkID"
-  supply_resolution: 60  # minutes; must equal runoff.resolution
+  supply_resolution: 60  # minutes; interval of the sediment output; must equal runoff.resolution when hillslope_source is 1
   rho_s: 2650.0
   bed_source: 0  # tracer test: hillslope-sourced sediment only
   hillslope_source: 1

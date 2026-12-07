@@ -2,12 +2,12 @@
 
 In a tracer run every hillslope delivers water at one sediment concentration and the bed
 pathway is off, so once the initial (clean) channel water has flushed, the concentration at
-every link should equal the source value. Reads the model's sediment_conc_*.nc files (one per
-chunk, joined in filename order), drops a spin-up window, and reports statistics for all
-link-hours and for the network outlet(s). Exits with status 1 if a pass condition fails.
+every link should equal the source value. Reads the variable `conc` from the model's sediment
+files (one per chunk, joined in filename order), drops a spin-up window, and reports statistics
+for all link-hours and for the network outlet(s). Exits with status 1 if a pass condition fails.
 
-Example:
-  python tools/check_tracer.py "data/test_network/outputs/sediment_conc_*.nc" \
+Example (sediment_2* matches the chunk files, whose names start with the year):
+  python tools/check_tracer.py "data/test_network/outputs/sediment_2*.nc" \
       --params data/params.csv --spinup-hours 240
 """
 import argparse
@@ -20,7 +20,7 @@ import xarray as xr
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("pattern", help="glob for the sediment_conc_*.nc files")
+parser.add_argument("pattern", help="glob for the model's sediment files, one per chunk")
 parser.add_argument("--source-conc", type=float, default=1.0, help="tracer concentration, kg/m^3")
 parser.add_argument("--spinup-hours", type=float, default=240.0,
                     help="hours dropped from the start of the run")

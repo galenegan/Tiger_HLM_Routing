@@ -13,13 +13,13 @@ parameters:
 
 sediment:
   flag: 1 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
-  wide_channel: 1  # 1 to use wide channel approximation; 0 to solve rootfinding problem for depth (more expensive)
+  wide_channel: 0  # 0 (default) solves Manning's equation for a rectangular channel; 1 uses the wide-channel approximation (depth << width)
   params_file: "./data/test_one_link/sediment_params.csv"
   hydraulics_file: "./data/test_one_link/outputs/hydraulics"
   supply_folder: "./data/test_one_link/sed_supply/"  # hillslope yield NetCDF
   supply_varname: "sed_yield"
   supply_id_varname: "LinkID"
-  supply_resolution: 60  # minutes; must equal runoff.resolution
+  supply_resolution: 60  # minutes; interval of the sediment output; must equal runoff.resolution when hillslope_source is 1
   rho_s: 2650.0  # sediment density, kg/m^3
   bed_source: 1  # 0 disables resuspension from the bed
   hillslope_source: 1  # 0 disables hillslope supply pathway

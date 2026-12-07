@@ -6,6 +6,11 @@
 #include "models/mixed_store.hpp"
 #include "models/sediment_closures.hpp"
 
+size_t SupplyStepCount(size_t chunk_minutes, int supply_resolution) {
+    const size_t res = static_cast<size_t>(supply_resolution);
+    return (chunk_minutes + res - 1) / res;
+}
+
 void SedimentResults::resize(size_t n_owned, size_t n_steps_sed) {
     n_sed_steps = n_steps_sed;
     const size_t n = n_owned * n_sed_steps;
@@ -65,7 +70,6 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
 
         const NodeInfo& node = setup.node_map.at(global);
         const SedLinkParams& p = setup.sed_params[global];
-        const double B = hydraulics::solveWidth(p.width_a, p.width_b, p.drain_area_km2);
         const float* q_row = &results[local * n_steps];
 
         // Hillslope-sourced sediment, routed through this link's well-mixed store. Parents sit
@@ -124,9 +128,8 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
             // TODO GCE: double check this...
             if (cfg.bed_source == 1) {
                 const double q = MeanDischargeOverSupplyStep(results, local, n_steps, s, cfg.supply_resolution, cfg.dt);
-                const auto hs = hydraulics::computeHydraulics(q, p.channel_slope, p.channel_manning_n, p.width_a, p.width_b,
-                    p.drain_area_km2, p.d50_mm, cfg.rho_s, cfg.wide_channel);
-                const auto bed = sediment::bedSourcedSuspension(hs, B, p.d50_mm, cfg.rho_s);
+                const auto hs = hydraulics::computeHydraulics(q, p.channel(), cfg.rho_s, cfg.wide_channel);
+                const auto bed = sediment::bedSourcedSuspension(hs, p.d50_mm, cfg.rho_s);
                 bed_sourced = bed.flux;
                 bed_conc = bed.flux / q;
                 rouse = bed.rouse;

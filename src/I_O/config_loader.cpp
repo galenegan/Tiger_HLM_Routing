@@ -321,7 +321,9 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
 
     // Load sediment parameters
     config.sediment_flag = parser.getInt("sediment.flag");
-    config.wide_channel = parser.getInt("sediment.wide_channel");
+    // Default 0 solves Manning's equation for a rectangular section. The wide-channel
+    // approximation (depth much smaller than width) does not hold on narrow headwater links.
+    config.wide_channel = parser.getInt("sediment.wide_channel", 0);
     config.sediment_parameters_file = parser.getString("sediment.params_file");
     config.hydraulics_file = parser.getString("sediment.hydraulics_file");
     config.supply_folder = parser.getString("sediment.supply_folder");
@@ -379,8 +381,15 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
     config.runoff_varname = parser.getString("runoff.varname");
     config.runoff_id_varname = parser.getString("runoff.id_varname");
 
-    if ((config.sediment_flag) && (config.runoff_resolution != config.supply_resolution)) {
-        throw std::runtime_error("Runoff resolution must equal supply resolution");
+    // Supply record k is read alongside runoff record k. Without supply, supply_resolution only
+    // sets the interval of the sediment output.
+    if (config.sediment_flag == 1 && config.hillslope_source == 1 &&
+        config.runoff_resolution != config.supply_resolution) {
+        throw std::runtime_error("sediment.supply_resolution (" +
+                                 std::to_string(config.supply_resolution) +
+                                 " min) must equal runoff.resolution (" +
+                                 std::to_string(config.runoff_resolution) +
+                                 " min) when sediment.hillslope_source is 1");
     }
     if (config.sediment_flag == 1) {
         // Each supply step must cover whole routing steps, or supplied and routed mass differ

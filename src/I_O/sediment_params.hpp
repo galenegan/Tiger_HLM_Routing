@@ -3,6 +3,7 @@
 #include <string>
 #include <unordered_map>
 #include "node_info.hpp"
+#include "../models/hydraulics.hpp"
 
 // Where a link's D50 came from
 enum class D50Origin {
@@ -19,11 +20,16 @@ struct SedLinkParams {
     double width_a;
     double width_b;
     double drain_area_km2;
+    double channel_width;  // m, hydraulics::solveWidth(width_a, width_b, drain_area_km2)
     double d50_mm;
     D50Origin d50_origin;
     double q_bf_m3s;  // bankfull discharge used to estimate D50, m^3/s; 0 when D50 was provided
     double p_sand;    // sand-bed probability from the estimate; -1 when D50 was provided
     bool slope_floored = false;  // channel_slope was not finite or below hydraulics::SLOPE_MIN
+
+    hydraulics::Channel channel() const {
+        return {channel_slope, channel_manning_n, channel_width, d50_mm};
+    }
 };
 
 // Bankfull discharge as a power law of drainage area, Q_bf = coef * A_d^exp (m^3/s, A_d in
@@ -69,7 +75,8 @@ struct BankfullAreaLaw {
 // A channel_slope that is not finite or is below hydraulics::SLOPE_MIN (the -9999
 // no-data value included) is set to SLOPE_MIN and the link's slope_floored is set.
 //
-// Every link in node_map must appear exactly once. Throws std::runtime_error on
+// Every link in node_map must appear exactly once. Throws std::runtime_error, naming
+// the file and line (and the column for a cell that is not a number), on
 // I/O or parse errors, a missing required column, a stream_id absent from the
 // routing network, a duplicate row, any network link missing from the file,
 // channel_manning_n, width_a or drain_area_km2 not finite and positive, width_b
