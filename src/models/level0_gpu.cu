@@ -184,7 +184,7 @@ void IntegrateLevel0GPU(const ModelSetup& setup,
     thrust::device_vector<double> d_q      = h_q0;
     thrust::device_vector<float>  d_runoff = h_ro;
 
-    size_t batch_size = pickBatchSize(n0, n_steps - 1);
+    size_t batch_size = pickBatchSize(n0, n_steps);
     thrust::device_vector<float> d_batch(n0 * batch_size);
     std::vector<float> h_batch(n0 * batch_size);
 
@@ -209,7 +209,8 @@ void IntegrateLevel0GPU(const ModelSetup& setup,
     size_t resolution = static_cast<size_t>(setup.config.runoff_resolution);
     double dt = setup.config.dt;
 
-    size_t total_steps = n_steps - 1;
+    // Steps 1..n_steps-1 go to results; the state at n_steps * dt starts the next chunk
+    size_t total_steps = n_steps;
     size_t steps_done = 0;
     size_t n_batches = 0;
     double copy_ms = 0, scatter_ms = 0;
@@ -249,7 +250,8 @@ void IntegrateLevel0GPU(const ModelSetup& setup,
             size_t local = g_ctx.local_index_h[k];
             for (size_t b = 0; b < this_batch; ++b) {
                 size_t out_step = steps_done + b + 1;
-                results[local * n_steps + out_step] = h_batch[k * this_batch + b];
+                if (out_step < n_steps) results[local * n_steps + out_step] = h_batch[k * this_batch + b];
+                else q_final[local] = h_batch[k * this_batch + b];
             }
         }
 

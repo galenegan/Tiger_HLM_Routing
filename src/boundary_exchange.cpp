@@ -7,6 +7,8 @@
 #include <iostream>
 #include <map>
 #include <climits>
+#include <stdexcept>
+#include <string>
 
 #include <mpi.h>
 
@@ -209,6 +211,11 @@ int TagBase(const BoundaryExchange& ex, size_t chunk)
     return ex.lookahead > 0 ? static_cast<int>(chunk % 2) * PIECE_STRIDE : 0;
 }
 
+// Above every discharge tag (BOUNDARY_TAG + parity * PIECE_STRIDE + piece). One tag for all
+// chunks: messages between two ranks with one tag are received in the order they were sent,
+// and the receiver takes them in chunk order.
+constexpr int CONC_TAG = BOUNDARY_TAG + 2 * PIECE_STRIDE;
+
 // Posts the receives for `chunk` into that parity's buffer without waiting.
 void PostReceives(BoundaryExchange& ex, size_t n_steps, size_t chunk)
 {
@@ -303,10 +310,63 @@ void SendBoundaries(BoundaryExchange& ex,
     }
 }
 
+double ReceiveConcentrations(BoundaryExchange& ex, size_t n_sed)
+{
+    const auto wait_start = std::chrono::high_resolution_clock::now();
+    ex.arrived_conc.clear();
+    for (auto& peer : ex.recv_from) {
+        const size_t count = peer.links.size() * n_sed;
+        if (count > MAX_MPI_COUNT) {
+            throw std::runtime_error("Concentration message from rank " +
+                                     std::to_string(peer.rank) + " exceeds the MPI count limit");
+        }
+        if (peer.conc_buffers.empty()) peer.conc_buffers.resize(1);
+        std::vector<double>& buffer = peer.conc_buffers[0];
+        buffer.resize(count);
+        MPI_Recv(buffer.data(), static_cast<int>(count), MPI_DOUBLE,
+                 peer.rank, CONC_TAG, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        for (size_t k = 0; k < peer.links.size(); ++k) {
+            ex.arrived_conc[peer.links[k]] = buffer.data() + k * n_sed;
+        }
+    }
+    const std::chrono::duration<double> waited =
+        std::chrono::high_resolution_clock::now() - wait_start;
+    return waited.count();
+}
+
+void SendConcentrations(BoundaryExchange& ex,
+                        const std::vector<double>& hillslope_conc,
+                        size_t n_sed,
+                        size_t chunk)
+{
+    const size_t slots = static_cast<size_t>(std::max(1, ex.lookahead));
+    const size_t slot = chunk % slots;
+    for (auto& peer : ex.send_to) {
+        const size_t count = peer.links.size() * n_sed;
+        if (count > MAX_MPI_COUNT) {
+            throw std::runtime_error("Concentration message to rank " +
+                                     std::to_string(peer.rank) + " exceeds the MPI count limit");
+        }
+        if (peer.conc_buffers.empty()) {
+            peer.conc_buffers.resize(slots);
+            peer.conc_requests.assign(slots, MPI_REQUEST_NULL);
+        }
+        MPI_Wait(&peer.conc_requests[slot], MPI_STATUS_IGNORE);   // reclaim this slot
+        const double* group = hillslope_conc.data() + peer.first_local * n_sed;
+        std::vector<double>& buffer = peer.conc_buffers[slot];
+        buffer.assign(group, group + count);
+        MPI_Isend(buffer.data(), static_cast<int>(count), MPI_DOUBLE,
+                  peer.rank, CONC_TAG, MPI_COMM_WORLD, &peer.conc_requests[slot]);
+    }
+}
+
 void FinishBoundaries(BoundaryExchange& ex)
 {
     for (auto& peer : ex.send_to) {
         for (auto& request : peer.requests) {
+            MPI_Wait(&request, MPI_STATUS_IGNORE);
+        }
+        for (auto& request : peer.conc_requests) {
             MPI_Wait(&request, MPI_STATUS_IGNORE);
         }
         WaitPieces(peer.piece_requests[0]);

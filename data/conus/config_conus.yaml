@@ -1,0 +1,96 @@
+# CONUS run template. Paths marked SET depend on the machine the run uses.
+# The sediment parameter file is built by
+#   ~/Desktop/HLM/conus_inputs/scripts/build_sediment_params.py --network <params file below> ...
+# and checked by check_sediment_params.py in the same folder; it must be built from the same
+# network file as parameters.filename, since every network link needs exactly one row.
+time:
+  start_date: 2017-01-01 00:00:00 # SET: first runoff record
+  calendar: "julian" # "no_leap" or "julian"
+
+solver:
+  rk4_level: 0
+  dt: 1.0
+  rtol: 1E-4
+  atol: 1E-6
+
+parameters:
+  filename: "SET/params_conus.csv" # SET: CONUS routing network (index,node,level,parents,params)
+
+sediment:
+  flag: 1
+  wide_channel: 0
+  # Columns: stream_id, channel_slope, channel_manning_n, width_a, width_b, drain_area_km2,
+  # q_bf_m3s. No d50_mm column: D50 is computed from channel_slope and q_bf_m3s (Tonina et al. 2026).
+  # Use sediment_params_conus_PGW.csv for the PGW bankfull discharge.
+  params_file: "/Users/ea-gegan/Desktop/HLM/conus_inputs/outputs/conus/sediment_params_conus_CTRL.csv"
+  hydraulics_file: "SET/outputs/hydraulics" # SET
+  # Hillslope supply is off until a CONUS supply file exists; these keys are then not read
+  supply_folder: "SET/sed_supply/"
+  supply_varname: "sed_yield"
+  supply_id_varname: "LinkID"
+  supply_resolution: 60  # minutes; must equal runoff.resolution when hillslope_source is 1
+  rho_s: 2650.0
+  bed_source: 1
+  hillslope_source: 0
+  sediment_series_filepath: "SET/outputs/sediment" # SET
+
+initial_conditions:
+  flag: 0 # 0 for constant, 1 for netcdf
+  # Larger values make the first fixed-step RK4 step overshoot to negative discharge on short
+  # headwater links, which then stay at the 1e-8 floor for the chunk; the run warns when this applies
+  initial_value: 1E-3
+  filename: "" #only for flag 1
+  varname: "" #only for flag 1
+  id_varname: "" #only for flag 1
+
+boundary_conditions:
+  flag: 0
+  filename: ""
+  varname: ""
+  id_varname: ""
+  resolution: 0
+
+reservoir:
+  flag: 0
+  res_file: ''
+
+runoff:
+  folder: "SET/runoff/" # SET: Tiger_HLM_GPU runoff files
+  varname: "ro" # SET: runoff variable name in those files
+  id_varname: "LinkID" # SET: link ID variable name in those files
+  resolution: 60
+  # SET. Memory per rank, by component:
+  #   discharge buffer   (links owned) x chunk_size x (resolution / dt) x 4 bytes; doubled on a
+  #                      rank that sends most of its links to other ranks
+  #   sediment buffers   (links owned) x chunk_size x 24 bytes
+  #   runoff             (all links) x chunk_size x 4 bytes, twice (the next chunk is prefetched)
+  #   supply             (all links) x chunk_size x 4 bytes, when hillslope_source is 1
+  #   everything else    about 20 GB, mostly independent of chunk_size (measured: 31.9 GB peak
+  #                      on a 46.0-million-link network with chunk_size 1, of which 11.0 GB was
+  #                      the discharge buffer)
+  # For 46.0 million links and chunk_size 24 the discharge buffer totals 265 GB, divided among the
+  # ranks, and the runoff takes 8.8 GB on every rank.
+  # Cluster: chunk_size 24, one rank per node, OpenMP threads within the node (mpi block below).
+  # One machine: chunk_size 1 on one rank; the measured run above computed about 56 s per
+  # simulated hour with 14 threads (bed pathway only, uniform runoff).
+  # chunk_size 0 (one chunk per runoff file) holds a whole file of discharge and does not fit.
+  chunk_size: 24
+
+output:
+  flag: 1 # 0 for no output, 1 for subset by level, 2 subset by list
+  # Series, hydraulics and sediment files hold (output steps per chunk) x (links at or above this
+  # level) values per variable; raise the level or use flag 2 to keep CONUS output manageable
+  level: 1 # SET
+  resolution: 60
+  link_list_filename: "0" # only for flag 2
+  series_filepath: "SET/outputs/timeseries" # SET
+  snapshot_filepath: "SET/outputs/snapshot" # SET
+  max_output: 1
+  max_output_filepath: "SET/outputs/max_output" # SET
+
+mpi:
+  # SET for a run on more than one rank: build with
+  #   python tools/partition.py build <parameters.filename> <ranks> <partition file>
+  # Empty for a one-rank run.
+  partition_file: ""
+  lookahead_chunks: -1 # -1: chosen from the partition

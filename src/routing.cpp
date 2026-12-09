@@ -36,15 +36,13 @@ using namespace boost::numeric::odeint;
 // Function Definitions
 //--------------------------------------------------------------------------------------------------
 /**
- * @brief Stores each owned link's last value in q_final, the next chunk's initial condition,
- * and writes it to the snapshot file.
+ * @brief Writes q_final, each owned link's discharge at the end of the chunk (the next
+ * chunk's initial condition, set by the solver), to the snapshot file.
  * @param stream_ids Stream ID of each owned link, in local index order.
  */
 static void WriteSnapshot(const ModelSetup& setup,
                           const Partition& part,
-                          const std::vector<float>& results,
-                          size_t n_steps,
-                          std::vector<float>& q_final,
+                          const std::vector<float>& q_final,
                           const std::vector<int>& stream_ids,
                           const std::string& time_string,
                           const std::string& suffix,
@@ -52,31 +50,6 @@ static void WriteSnapshot(const ModelSetup& setup,
 {
     const size_t n_owned = part.n_owned();
     std::cout << "  Writing final time step (snapshot) to netcdf...";
-    size_t last_step = n_steps - 1;
-//     std::cout << "  [writeOutput DEBUG] n_owned=" << n_owned
-//               << " n_steps=" << n_steps << " last_step=" << last_step << "\n";
-    for (size_t i_link = 0; i_link < n_owned; ++i_link) {
-        q_final[i_link] = results[i_link * n_steps + last_step];
-    }
-//     // Show first 10 level-0 links in q_final as written by writeOutput
-//     {
-//         size_t count = 0;
-//         for (size_t i_link = 0; i_link < n_owned && count < 10; ++i_link) {
-//             size_t global_idx = part.global_of[i_link];
-//             const NodeInfo& nd = setup.node_map.at(global_idx);
-//             if (nd.level == 0) {
-//                 std::cout << "    [q_final WRITE] local=" << i_link
-//                           << " global=" << global_idx
-//                           << " stream_id=" << nd.stream_id
-//                           << " q_final=" << q_final[i_link]
-//                           << " results[first]=" << results[i_link * n_steps + 0]
-//                           << " results[last]=" << results[i_link * n_steps + last_step]
-//                           << "\n";
-//                 count++;
-//             }
-//         }
-//         std::cout << std::flush;
-//     }
     if (!setup.config.snapshot_per_year || is_last_chunk) {
     std::string snapshot_filename = setup.config.snapshot_filepath + "_" + time_string + suffix + ".nc";
     write_snapshot_netcdf(snapshot_filename, q_final.data(), stream_ids.data(), n_owned);
@@ -240,7 +213,7 @@ void writeOutput(const ModelSetup& setup,
         stream_ids[i_link] = setup.node_map.at(part.global_of[i_link]).stream_id;
     }
 
-    WriteSnapshot(setup, part, results, n_steps, q_final, stream_ids, time_string, suffix, is_last_chunk);
+    WriteSnapshot(setup, part, q_final, stream_ids, time_string, suffix, is_last_chunk);
     if (setup.config.max_output == 1) {
         WriteMaximum(setup, part, results, n_steps, stream_ids, time_string, suffix);
     }
@@ -303,7 +276,9 @@ static void SolveLink(const ModelSetup& setup,
                             setup.config.rtol,
                             rk45_type());
     double start_time = 0.0;                               // in minutes
-    double end_time   = (n_steps-1) * setup.config.dt;         // total time in minutes
+    // Through the end of the chunk: results hold steps 0..n_steps-1 and the state at
+    // n_steps * dt, the next chunk's start, goes to q_final
+    double end_time   = n_steps * setup.config.dt;              // minutes
 
     const size_t level = node.level;
 
@@ -386,14 +361,13 @@ static void SolveLink(const ModelSetup& setup,
         //solve ODE
         // Callback function to store results
         auto callback = [&](const double& x, const double t) {
-            // Convert time t to step index
-            size_t step_idx = static_cast<size_t>(t / setup.config.dt);
-            // Clamp to last valid index
-            if (step_idx >= n_steps) step_idx = n_steps - 1;
-            size_t idx = local * n_steps + step_idx;
-            results[idx] = std::max(x, 1e-8);
+            // Observer times are multiples of dt
+            const size_t step_idx = static_cast<size_t>(t / setup.config.dt + 0.5);
+            const float q = static_cast<float>(std::max(x, 1e-8));
+            if (step_idx < n_steps) results[local * n_steps + step_idx] = q;
+            else q_final[local] = q;
         };
-        RHS rhs(runoff_ptr, setup.config.runoff_resolution,
+        RHS rhs(runoff_ptr, runoff.nTime, setup.config.runoff_resolution,
                 y_p_series, y_p_resolution,
                 A_h,lambda_1,invtau);
 
@@ -632,35 +606,49 @@ private:
 };
 
 /**
- * @brief Prints the hillslope-sourced sediment mass balance of one chunk:
- * supplied = exported at the network outlets + change in the channel store.
- * The residual is round-off when the routing is conservative.
- * @param supplied Mass supplied by the hillslopes in this chunk, kg.
- * @param store_before Total channel store at the start of the chunk, kg.
+ * @brief Prints the hillslope-sourced sediment mass balance of one chunk on this rank:
+ * supplied + received from upstream ranks = exported at the network outlets + passed to
+ * downstream ranks + change in the channel store.
+ * The residual is round-off when the routing is conservative. On one rank the two
+ * cross-rank terms are zero.
+ * @param supplied Mass supplied by the hillslopes of this rank's links in this chunk, kg.
+ * @param imported Mass delivered by parents on other ranks in this chunk, kg.
+ * @param store_before Total channel store of this rank at the start of the chunk, kg.
  */
 static void PrintHillslopeMassBalance(const ModelSetup& setup,
                                       const Partition& part,
                                       const SedimentResults& sed,
                                       double supplied,
+                                      double imported,
                                       double store_before,
                                       size_t tc)
 {
-    // An outlet is a link that is no other link's parent
-    std::vector<char> has_child(setup.n_links, 0);
+    // Where each link drains: 0 nowhere (network outlet), 1 a link on this rank, 2 another rank
+    std::vector<char> drains_to(setup.n_links, 0);
     for (const auto& [index, node] : setup.node_map) {
-        for (size_t parent : node.parents) has_child[parent] = 1;
+        for (size_t parent : node.parents) drains_to[parent] = part.owns(index) ? 1 : 2;
     }
-    double exported = 0.0, store_after = 0.0;
+    double exported = 0.0, passed = 0.0, store_after = 0.0;
     for (size_t local = 0; local < part.n_owned(); ++local) {
         store_after += sed.hillslope_store[local];
-        if (!has_child[part.global_of[local]]) exported += sed.hillslope_exported[local];
+        const char dest = drains_to[part.global_of[local]];
+        if (dest == 0) exported += sed.hillslope_exported[local];
+        else if (dest == 2) passed += sed.hillslope_exported[local];
     }
     const double change = store_after - store_before;
-    const double residual = supplied - exported - change;
+    const double residual = supplied + imported - exported - passed - change;
     std::cout << "  Hillslope sediment mass balance, chunk " << tc << ": supplied " << supplied
-              << " kg = exported at outlets " << exported << " kg + change in channel store "
-              << change << " kg; residual " << residual << " kg ("
-              << (supplied != 0.0 ? residual / supplied : 0.0) << " of supplied)" << std::endl;
+              << " kg";
+    if (part.distributed()) {
+        std::cout << " + received from upstream ranks " << imported << " kg";
+    }
+    std::cout << " = exported at outlets " << exported << " kg";
+    if (part.distributed()) {
+        std::cout << " + passed to downstream ranks " << passed << " kg";
+    }
+    std::cout << " + change in channel store " << change << " kg; residual " << residual
+              << " kg (" << (supplied != 0.0 ? residual / supplied : 0.0) << " of supplied)"
+              << std::endl;
 }
 
 void ProcessChunk(const ModelSetup& setup,
@@ -807,21 +795,33 @@ void ProcessChunk(const ModelSetup& setup,
 
     // Calculating sediment results
     double store_before = 0.0;
+    double imported_mass = 0.0;
+    double conc_wait = 0.0;
     if (setup.config.sediment_flag == 1) {
         for (double m : sed.hillslope_store) store_before += m;
 
         sed.resize(part.n_owned(), SupplyStepCount(t_final, setup.config.supply_resolution));
-        for (const auto& [level, nodes_at_level] : setup.level_groups) {
-            ComputeSedimentAtLevel(setup, part, supply, results, n_steps, nodes_at_level, sed);
+        // Hillslope-sourced sediment passes from parent to child, so parents on other ranks
+        // must have finished their own pass. The bed pathway needs only each link's own discharge.
+        if (setup.supply_info) {
+            conc_wait = ReceiveConcentrations(ex, sed.n_sed_steps);
+            imported_mass = ImportedHillslopeMass(setup.config, ex, n_steps, sed.n_sed_steps);
         }
+        for (const auto& [level, nodes_at_level] : setup.level_groups) {
+            ComputeSedimentAtLevel(setup, part, ex, supply, results, n_steps, nodes_at_level, sed);
+        }
+        if (setup.supply_info) SendConcentrations(ex, sed.hillslope_conc, sed.n_sed_steps, tc);
     }
     std::cout << "completed!" << std::endl;
     auto solve_end = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double> solve_elapsed = solve_end - solve_start ;
     std::cout << "  Total integration time: " << solve_elapsed.count() << " seconds" << std::endl;
     std::cout << "  Total boundary wait time: " << boundary_wait << " seconds" << std::endl;
+    if (part.distributed() && setup.config.sediment_flag == 1 && setup.supply_info) {
+        std::cout << "  Total concentration wait time: " << conc_wait << " seconds" << std::endl;
+    }
     if (setup.config.sediment_flag == 1 && setup.supply_info) {
-        PrintHillslopeMassBalance(setup, part, sed, supplied_mass, store_before, tc);
+        PrintHillslopeMassBalance(setup, part, sed, supplied_mass, imported_mass, store_before, tc);
     }
 
     // Append this chunk's per-level rows now, so a job that is killed part way through a
@@ -931,16 +931,6 @@ void runRouting(const ModelSetup& setup, int rank, int n_ranks){
     Partition part = LoadPartition(setup.n_links, setup.config.mpi_partition_file,
                                    rank, n_ranks, setup.config.parameters_file);
 
-    // The sediment pass reads each parent's hillslope-sourced concentration and discharge from
-    // this rank's arrays (ComputeSedimentAtLevel); a parent on another rank is not there, and
-    // nothing yet sends those series between ranks.
-    if (setup.config.sediment_flag == 1 && part.distributed()) {
-        throw std::runtime_error(
-            "sediment.flag = 1 runs on one MPI rank only, but this run has " +
-            std::to_string(part.n_ranks) + ": hillslope-sourced sediment is passed from parent "
-            "to child links within a rank and is not yet exchanged between ranks. Run on one "
-            "rank, or set sediment.flag = 0.");
-    }
     SedimentResults sed;
     // Channels start with no hillslope-sourced sediment; the store then carries across chunks
     sed.hillslope_store.assign(part.n_owned(), 0.0);

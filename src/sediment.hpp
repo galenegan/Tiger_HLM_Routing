@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "boundary_exchange.hpp"
 #include "model_setup.hpp"
 #include "partition.hpp"
 
@@ -54,12 +55,24 @@ double MeanDischargeOverSupplyStep(
   double dt
 );
 
+// Parents owned by another rank are read from ex.arrived (discharge) and ex.arrived_conc
+// (hillslope-sourced concentration), so ReceiveConcentrations must have run for this chunk.
 void ComputeSedimentAtLevel(
   const ModelSetup& setup,
   const Partition& part,
+  const BoundaryExchange& ex,
   const RunoffData& supply,
   const std::vector<float>& results,
   size_t n_steps,
   const std::vector<size_t>& nodes_at_level,
   SedimentResults& sed
+);
+
+// Hillslope-sourced mass (kg) delivered in this chunk by parents owned by other ranks, from
+// their received concentration and discharge, summed as the children receive it.
+double ImportedHillslopeMass(
+  const ModelConfig& cfg,
+  const BoundaryExchange& ex,
+  size_t n_steps,
+  size_t n_sed
 );

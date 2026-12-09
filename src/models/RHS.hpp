@@ -20,6 +20,7 @@ using namespace boost::numeric::odeint;
 
 struct RHS {
     const float* runoff_series; // runoff, hourly
+    const size_t runoff_len; // entries in runoff_series
     const size_t runoff_resolution; // resolution in minutes for runoff_series
     const std::vector<float>& y_p_series; // inflow from parent nodes
     const size_t y_p_resolution; // resolution in minutes for y_p_series
@@ -28,6 +29,7 @@ struct RHS {
     const double invtau; // constant term
 
     RHS(const float* runoff_series,
+        const size_t runoff_len,
         const size_t runoff_resolution,
         const std::vector<float>& y_p_series,
         const size_t y_p_resolution,
@@ -36,6 +38,7 @@ struct RHS {
         const double invtau
     )
     : runoff_series(runoff_series),
+      runoff_len(runoff_len),
       runoff_resolution(runoff_resolution),
       y_p_series(y_p_series),
       y_p_resolution(y_p_resolution),
@@ -46,8 +49,10 @@ struct RHS {
     inline void operator()(const double q, double& dQdt, const double t) const {
         // calculate index for runoff and y_p series based on time t
         // Assuming t is in minutes, convert to hours for indexing
-        size_t runoff_idx = static_cast<size_t>(t / runoff_resolution); // assumes t
-        size_t y_p_idx = static_cast<size_t>(t / y_p_resolution); // assumes t is in minutes
+        // The last RK stage of a chunk's final step evaluates at the chunk end, one past the
+        // last entry, so both are held at their last value there
+        size_t runoff_idx = std::min(static_cast<size_t>(t / runoff_resolution), runoff_len - 1);
+        size_t y_p_idx = std::min(static_cast<size_t>(t / y_p_resolution), y_p_series.size() - 1);
 
         // runoff_series indexed based on minutes resolution
         double runoff = runoff_series[runoff_idx] * (0.001 / 60); // mm/h to m/min

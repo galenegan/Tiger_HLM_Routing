@@ -27,7 +27,7 @@ std::pair<size_t, size_t> SupplyStepRange(size_t s,
   double supply_resolution,
   double dt) {
 
-    // Rounded down and clamped like the results callback; at least one step
+    // Rounded down and clamped to the chunk; at least one step
     const size_t first = std::min(static_cast<size_t>(s * supply_resolution / dt), n_steps - 1);
     const size_t end = std::clamp(static_cast<size_t>((s + 1) * supply_resolution / dt), first + 1, n_steps);
     return {first, end};
@@ -51,6 +51,7 @@ double MeanDischargeOverSupplyStep(const std::vector<float>& results,
 
 void ComputeSedimentAtLevel(const ModelSetup& setup,
   const Partition& part,
+  const BoundaryExchange& ex,
   const RunoffData& supply,
   const std::vector<float>& results,
   size_t n_steps,
@@ -73,8 +74,8 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
         const float* q_row = &results[local * n_steps];
 
         // Hillslope-sourced sediment, routed through this link's well-mixed store. Parents sit
-        // at lower levels, so their hillslope_conc is complete. Their local indices are valid
-        // because sediment runs on one rank only (runRouting).
+        // at lower levels, so their hillslope_conc is complete; a parent on another rank was
+        // received before this pass.
         if (use_supply) {
             const double A_h = node.params[0];
             const double L = node.params[1];
@@ -82,9 +83,17 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
             const double v0 = node.params[3];
             const size_t supply_row = supply.idToIndex.at(node.stream_id);
 
-            std::vector<size_t> parent_local;
-            parent_local.reserve(node.parents.size());
-            for (size_t parent : node.parents) parent_local.push_back(part.local_of[parent]);
+            // Each parent's discharge [n_steps] and hillslope-sourced concentration [n_sed]
+            std::vector<std::pair<const float*, const double*>> parent_series;
+            parent_series.reserve(node.parents.size());
+            for (size_t parent : node.parents) {
+                if (part.owns(parent)) {
+                    const size_t pl = part.local_of[parent];
+                    parent_series.emplace_back(&results[pl * n_steps], &sed.hillslope_conc[pl * n_sed]);
+                } else {
+                    parent_series.emplace_back(ex.arrived.at(parent), ex.arrived_conc.at(parent));
+                }
+            }
 
             double mass = sed.hillslope_store[local];
             double exported_chunk = 0.0;
@@ -98,8 +107,8 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
                 for (size_t n = first; n < end; ++n) {
                     // Parents deliver their hourly concentration at their routing-step discharge
                     double f_in = hill;
-                    for (size_t pl : parent_local) {
-                        f_in += sed.hillslope_conc[pl * n_sed + s] * results[pl * n_steps + n];
+                    for (const auto& [q_parent, c_parent] : parent_series) {
+                        f_in += c_parent[s] * q_parent[n];
                     }
                     const double k = mixed_store::outflowRate(q_row[n], v0, lambda, L);
                     const auto step = mixed_store::advance(mass, f_in, k, dt_s);
@@ -143,4 +152,23 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
         }
     }
 
+}
+
+double ImportedHillslopeMass(const ModelConfig& cfg,
+  const BoundaryExchange& ex,
+  size_t n_steps,
+  size_t n_sed) {
+
+    const double dt_s = cfg.dt * 60.0;
+    double imported = 0.0;
+    for (const auto& [parent, c_parent] : ex.arrived_conc) {
+        const float* q_parent = ex.arrived.at(parent);
+        for (size_t s = 0; s < n_sed; ++s) {
+            const auto [first, end] = SupplyStepRange(s, n_steps, cfg.supply_resolution, cfg.dt);
+            for (size_t n = first; n < end; ++n) {
+                imported += c_parent[s] * q_parent[n] * dt_s;
+            }
+        }
+    }
+    return imported;
 }

@@ -34,6 +34,12 @@ struct BoundaryExchange {
         std::vector<MPI_Request>        requests;  // [slot], MPI_REQUEST_NULL when idle
         std::vector<MPI_Request>        piece_requests[2];  // one per piece, for each of the two chunks in flight
         bool oversize_warned = false;   // the too-big-to-pipeline warning is printed once
+
+        // Hillslope-sourced sediment concentration of the same links, links.size() * n_sed
+        // doubles per chunk. Send side: slots used round robin as for discharge. Receive
+        // side: one buffer, refilled each chunk.
+        std::vector<std::vector<double>> conc_buffers;
+        std::vector<MPI_Request>         conc_requests;   // [slot], send side only
     };
 
     std::vector<Peer> recv_from;  // lower ranks; their links are parents of links I own
@@ -46,6 +52,10 @@ struct BoundaryExchange {
     // Global link index -> its received series. Only remote parents appear here, so it is
     // small: one entry per cut edge arriving at this rank.
     std::unordered_map<size_t, const float*> arrived;
+
+    // Global link index -> its received hillslope-sourced concentration, n_sed values.
+    // Same keys as `arrived`; filled by ReceiveConcentrations.
+    std::unordered_map<size_t, const double*> arrived_conc;
 
     // Chunks a rank may run ahead of the rank below it: N send slots per peer, or 0 to
     // send blocking. A rank receives from every upstream peer before it solves anything,
@@ -128,6 +138,36 @@ void SendBoundaries(BoundaryExchange& ex,
                     const std::vector<float>& results,
                     size_t n_steps,
                     size_t chunk);
+
+/**
+ * @brief Receives the hillslope-sourced concentration of every incoming cut-edge link.
+ *
+ * Call before this chunk's sediment pass. Blocking, like ReceiveBoundaries, and deadlock
+ * free for the same reason: it waits only on lower ranks. After it returns, every remote
+ * parent has an entry in `arrived_conc`, valid until the next call.
+ *
+ * @param ex The exchange plan.
+ * @param n_sed Supply steps in this chunk.
+ * @return Seconds spent blocked.
+ */
+double ReceiveConcentrations(BoundaryExchange& ex, size_t n_sed);
+
+/**
+ * @brief Sends this rank's outgoing hillslope-sourced concentrations after its sediment pass.
+ *
+ * Copies each peer's block (contiguous in local index, as for discharge) and posts an
+ * MPI_Isend into slot `chunk % max(1, lookahead)`, waiting first for that slot's previous
+ * message.
+ *
+ * @param ex The exchange plan.
+ * @param hillslope_conc This rank's concentrations, [local * n_sed + s].
+ * @param n_sed Supply steps in this chunk.
+ * @param chunk Index of this chunk, which selects the send slot.
+ */
+void SendConcentrations(BoundaryExchange& ex,
+                        const std::vector<double>& hillslope_conc,
+                        size_t n_sed,
+                        size_t chunk);
 
 /**
  * @brief Waits for any outstanding non-blocking sends. Call once after the last chunk.
