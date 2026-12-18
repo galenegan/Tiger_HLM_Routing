@@ -27,36 +27,73 @@ struct SedimentResults {
     // resize() leaves it unchanged.
     std::vector<double> hillslope_store;
 
+    // Sizes the per-step arrays for n_owned links and n_steps_sed supply steps, zeroed, and
+    // zeroes hillslope_exported; hillslope_store is unchanged
     void resize(size_t n_owned, size_t n_steps_sed);
 };
 
-// Supply steps covering a chunk of chunk_minutes. The last one is partial when
-// supply_resolution does not divide the chunk, which happens only with the hillslope
-// pathway off: with it on, supply_resolution equals runoff.resolution.
+/**
+ * @brief Number of supply steps covering a chunk. The last one is partial when
+ * supply_resolution does not divide the chunk, which happens only with the hillslope
+ * pathway off: with it on, supply_resolution equals runoff.resolution.
+ * @param chunk_minutes Length of the chunk, minutes.
+ * @param supply_resolution Length of a supply step, minutes.
+ * @return Supply steps in the chunk.
+ */
 size_t SupplyStepCount(size_t chunk_minutes, int supply_resolution);
 
-// Routing steps [first, end) that make up supply step s, i.e. the steps in
-// [s * supply_resolution, (s + 1) * supply_resolution) minutes. At least one step.
+/**
+ * @brief Routing steps [first, end) that make up a supply step, i.e. the steps in
+ * [supply_step * supply_resolution, (supply_step + 1) * supply_resolution) minutes. At least one step.
+ * @param supply_step Supply step index within the chunk.
+ * @param n_steps Routing steps in the chunk.
+ * @param supply_resolution Length of a supply step, minutes.
+ * @param dt Length of a routing step, minutes.
+ * @return first and end routing step indices.
+ */
 std::pair<size_t, size_t> SupplyStepRange(
-  size_t s,
+  size_t supply_step,
   size_t n_steps,
   double supply_resolution,
   double dt
 );
 
-// Mean discharge (m^3/s) of one link over supply step s (the routing steps of SupplyStepRange).
-// Supply is a rate over that interval, so discharge is averaged over the same interval.
+/**
+ * @brief Mean discharge of one link over a supply step (the routing steps of SupplyStepRange).
+ * Supply is a rate over that interval, so discharge is averaged over the same interval.
+ * @param results Discharge of this rank's links, [local * n_steps + step], m^3/s.
+ * @param local Local index of the link.
+ * @param n_steps Routing steps in the chunk.
+ * @param supply_step Supply step index within the chunk.
+ * @param supply_resolution Length of a supply step, minutes.
+ * @param dt Length of a routing step, minutes.
+ * @return Mean discharge, m^3/s.
+ */
 double MeanDischargeOverSupplyStep(
   const std::vector<float>& results,
   size_t local,
   size_t n_steps,
-  size_t s,
+  size_t supply_step,
   double supply_resolution,
   double dt
 );
 
-// Parents owned by another rank are read from ex.arrived (discharge) and ex.arrived_conc
-// (hillslope-sourced concentration), so ReceiveConcentrations must have run for this chunk.
+/**
+ * @brief Computes the sediment results of this rank's links at one level for one chunk:
+ * hillslope-sourced sediment through each link's well-mixed store, and bed-sourced suspension
+ * from the link's discharge. Parents owned by another rank are read from ex.arrived
+ * (discharge) and ex.arrived_conc (hillslope-sourced concentration), so
+ * ReceiveConcentrations must have run for this chunk.
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
+ * @param ex The boundary exchange, with this chunk's arrivals.
+ * @param supply This chunk's hillslope supply, kg m-2 hr-1; unused without supply.
+ * @param results Discharge of this rank's links, [local * n_steps + step], m^3/s.
+ * @param n_steps Routing steps in the chunk.
+ * @param nodes_at_level Global indices of the links at this level.
+ * @param sed Sediment results, sized by SedimentResults::resize; the entries of this level's
+ *        owned links are filled, and their channel stores advanced.
+ */
 void ComputeSedimentAtLevel(
   const ModelSetup& setup,
   const Partition& part,
@@ -68,8 +105,15 @@ void ComputeSedimentAtLevel(
   SedimentResults& sed
 );
 
-// Hillslope-sourced mass (kg) delivered in this chunk by parents owned by other ranks, from
-// their received concentration and discharge, summed as the children receive it.
+/**
+ * @brief Hillslope-sourced mass delivered in this chunk by parents owned by other ranks, from
+ * their received concentration and discharge, summed as the children receive it.
+ * @param cfg The model configuration (supply_resolution and dt).
+ * @param ex The boundary exchange, with this chunk's arrivals.
+ * @param n_steps Routing steps in the chunk.
+ * @param n_sed Supply steps in the chunk.
+ * @return Mass, kg.
+ */
 double ImportedHillslopeMass(
   const ModelConfig& cfg,
   const BoundaryExchange& ex,

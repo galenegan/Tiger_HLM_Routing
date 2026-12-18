@@ -34,10 +34,10 @@ struct ModelConfig {
     std::string supply_folder;
     std::string supply_varname;
     std::string supply_id_varname;
-    int supply_resolution;
-    double rho_s;
-    int bed_source;
-    int hillslope_source;
+    int supply_resolution = 0;  // minutes
+    double rho_s = 0.0;  // sediment density, kg/m^3
+    int bed_source = 0;
+    int hillslope_source = 0;
     std::string sediment_series_filepath;
     double q_bf_area_coef = 0.0;  // Q_bf = coef * A_d^exp, m^3/s with A_d in km^2; <= 0 means not set
     double q_bf_area_exp = 0.0;
@@ -97,7 +97,8 @@ struct ModelConfig {
     int omp_chunk; // chunk size for the schedule above, 0 for the OpenMP default
     bool snapshot_per_year = false; // write one snapshot at end of year instead of every chunk
 
-    // Signed comparison: a negative rk4_level converted to size_t would select every level
+    // True when links at `level` are solved with fixed-step RK4. Signed comparison: a negative
+    // rk4_level converted to size_t would select every level.
     bool usesRK4(size_t level) const {
         return rk4_level >= 0 && level <= static_cast<size_t>(rk4_level);
     }

@@ -29,6 +29,9 @@
  * @param n_steps Number of time steps in the results array.
  * @param n_links Number of links in the results array.
  * @param compression_level Compression level for the NetCDF file (0 for no compression).
+ * @param long_name long_name attribute of the results variable.
+ * @param units units attribute of the results variable.
+ * @param var_name Name of the results variable.
  */
 void write_timeseries_netcdf(const std::string& filename,
                         const float* results,
@@ -45,17 +48,25 @@ void write_timeseries_netcdf(const std::string& filename,
 
 // One variable of a multi-variable time series file
 struct SeriesVariable {
-    const char* name;       // NetCDF variable name
-    const char* long_name;
-    const char* units;
-    const float* data;      // n_steps x n_links, time-major like write_timeseries_netcdf
+    const char* name = nullptr;       // NetCDF variable name
+    const char* long_name = nullptr;
+    const char* units = nullptr;
+    const float* data = nullptr;      // n_steps x n_links, time-major like write_timeseries_netcdf
 };
 
 /**
  * @brief Write several time series on the same links and times to one NetCDF file, one
  * variable each, with the LinkID and time coordinates written once.
  *
- * Arguments are as for write_timeseries_netcdf; `variables` replaces the single results array.
+ * @param filename The name of the output NetCDF file.
+ * @param variables The variables to write, each n_steps x n_links, time-major.
+ * @param time_vals Pointer to the 1D array of time values, minutes from time_string.
+ * @param linkid_vals Pointer to the 1D array of link IDs.
+ * @param n_steps Number of time steps.
+ * @param n_links Number of links.
+ * @param calendar_str Calendar attribute of the time variable.
+ * @param time_string Start time of the series, "YYYY-MM-DD_HH_MM_SS".
+ * @param compression_level Compression level for the NetCDF file (0 for no compression).
  */
 void write_multivar_timeseries_netcdf(const std::string& filename,
                                       const std::vector<SeriesVariable>& variables,

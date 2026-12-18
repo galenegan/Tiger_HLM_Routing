@@ -123,6 +123,10 @@ SRC := src/main.cpp \
        src/routing.cpp \
        src/end_info.cpp \
        src/sediment.cpp \
+       src/models/hydraulics.cpp \
+       src/models/grain_size.cpp \
+       src/models/sediment_closures.cpp \
+       src/models/mixed_store.cpp \
        src/I_O/node_info.cpp \
        src/I_O/output_series.cpp \
        src/I_O/inputs.cpp \
@@ -131,7 +135,8 @@ SRC := src/main.cpp \
        src/I_O/sediment_output.cpp \
        src/utils/time.cpp \
        src/utils/level_timing.cpp \
-       src/utils/finite.cpp
+       src/utils/finite.cpp \
+       src/utils/run_errors.cpp
 
 # ==== Object files in build dir ====
 OBJ := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(SRC))
@@ -180,13 +185,15 @@ config:
 # the finiteness checks.
 check-closures:
 	@mkdir -p $(BIN_DIR)
-	$(CXX) -O2 -std=c++17 $(BOOST_CPPFLAGS) -Isrc -o $(BIN_DIR)/check_sediment_closures tools/check_sediment_closures.cpp
+	$(CXX) -O2 -std=c++17 $(BOOST_CPPFLAGS) -Isrc -o $(BIN_DIR)/check_sediment_closures tools/check_sediment_closures.cpp \
+	    src/models/hydraulics.cpp src/models/grain_size.cpp src/models/sediment_closures.cpp
 	./$(BIN_DIR)/check_sediment_closures
 
 # ==== Mixed channel store checks ====
 check-mixed-store:
 	@mkdir -p $(BIN_DIR)
-	$(CXX) -O2 -std=c++17 -Isrc -o $(BIN_DIR)/check_mixed_store tools/check_mixed_store.cpp
+	$(CXX) -O2 -std=c++17 -Isrc -o $(BIN_DIR)/check_mixed_store tools/check_mixed_store.cpp \
+	    src/models/mixed_store.cpp
 	./$(BIN_DIR)/check_mixed_store
 
 # ==== Finiteness test, under the production flags ====

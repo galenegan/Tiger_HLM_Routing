@@ -7,6 +7,11 @@
 #include <cctype>
 #include <cmath>
 
+// Relative tolerance when checking that one resolution is a whole multiple of another
+constexpr double WHOLE_MULTIPLE_TOLERANCE = 1e-9;
+// Lowest accepted sediment density, kg/m^3 (that of water)
+constexpr double RHO_S_MIN = 1000.0;
+
 // Implementation of SimpleYamlParser methods
 
 void SimpleYamlParser::parseFile(const std::string& filename) {
@@ -359,7 +364,7 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
         require_switch("wide_channel", config.wide_channel);
         require_switch("bed_source", config.bed_source);
         require_switch("hillslope_source", config.hillslope_source);
-        if (config.rho_s < 1000) {
+        if (config.rho_s < RHO_S_MIN) {
             throw std::runtime_error("sediment.rho_s must be at least 1000 kg/m^3, got " +
                                      std::to_string(config.rho_s));
         }
@@ -383,7 +388,7 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
         // Each boundary record must cover whole routing steps
         const double steps_per_record = config.boundary_conditions_resolution / config.dt;
         if (steps_per_record < 1.0 ||
-            std::abs(steps_per_record - std::round(steps_per_record)) > 1e-9 * steps_per_record) {
+            std::abs(steps_per_record - std::round(steps_per_record)) > WHOLE_MULTIPLE_TOLERANCE * steps_per_record) {
             throw std::runtime_error("boundary_conditions.resolution (" +
                                      std::to_string(config.boundary_conditions_resolution) +
                                      " min) must be a whole multiple of solver.dt (" +
@@ -416,7 +421,7 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
         // Each supply step must cover whole routing steps, or supplied and routed mass differ
         const double steps_per_supply = config.supply_resolution / config.dt;
         if (steps_per_supply < 1.0 ||
-            std::abs(steps_per_supply - std::round(steps_per_supply)) > 1e-9 * steps_per_supply) {
+            std::abs(steps_per_supply - std::round(steps_per_supply)) > WHOLE_MULTIPLE_TOLERANCE * steps_per_supply) {
             throw std::runtime_error("sediment.supply_resolution (" +
                                      std::to_string(config.supply_resolution) +
                                      " min) must be a whole multiple of solver.dt (" +

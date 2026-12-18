@@ -123,7 +123,8 @@ void write_timeseries_netcdf(const std::string& filename,
 
 
 /**
- * @brief Write several time series that share links and times to one NetCDF file.
+ * @brief Write several time series that share links and times to one NetCDF file
+ * (parameters documented in output_series.hpp).
  */
 void write_multivar_timeseries_netcdf(const std::string& filename,
                                       const std::vector<SeriesVariable>& variables,
@@ -135,8 +136,11 @@ void write_multivar_timeseries_netcdf(const std::string& filename,
                                       const std::string& time_string,
                                       int compression_level) {
 
-    int ncid, sys_dimid, time_dimid;
-    int sys_varid, time_varid;
+    int ncid = 0, sys_dimid = 0, time_dimid = 0;
+    int sys_varid = 0, time_varid = 0;
+    // Attribute lengths include the terminating null, as in write_timeseries_netcdf
+    static const char LINK_LONG_NAME[] = "ID associated with each stream link";
+    static const char TIME_LONG_NAME[] = "Time";
 
     NC_CHECK(nc_create(filename.c_str(), NC_CLOBBER | NC_NETCDF4, &ncid));
 
@@ -145,8 +149,8 @@ void write_multivar_timeseries_netcdf(const std::string& filename,
 
     NC_CHECK(nc_def_var(ncid, "LinkID", NC_INT, 1, &sys_dimid, &sys_varid));
     NC_CHECK(nc_def_var(ncid, "time", NC_INT, 1, &time_dimid, &time_varid));
-    NC_CHECK(nc_put_att_text(ncid, sys_varid, "long_name", 36, "ID associated with each stream link"));
-    NC_CHECK(nc_put_att_text(ncid, time_varid, "long_name", 5, "Time"));
+    NC_CHECK(nc_put_att_text(ncid, sys_varid, "long_name", sizeof(LINK_LONG_NAME), LINK_LONG_NAME));
+    NC_CHECK(nc_put_att_text(ncid, time_varid, "long_name", sizeof(TIME_LONG_NAME), TIME_LONG_NAME));
     const std::string time_units = "minutes since " + make_cf_time_string(time_string);
     NC_CHECK(nc_put_att_text(ncid, time_varid, "units", time_units.size(), time_units.c_str()));
     NC_CHECK(nc_put_att_text(ncid, time_varid, "calendar", calendar_str.size(), calendar_str.c_str()));

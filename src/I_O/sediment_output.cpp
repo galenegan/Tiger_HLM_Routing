@@ -20,8 +20,9 @@ void WriteHydraulicsSeries(const ModelSetup& setup,
     const size_t n_keep_links = keep_indices.size();
     const size_t output_res_steps = static_cast<size_t>(cfg.output_resolution / cfg.dt);
 
-    const size_t n = n_saved_steps * n_keep_links;
-    std::vector<float> depth(n), velocity(n), ustar(n), shields(n), froude(n);
+    const size_t n_values = n_saved_steps * n_keep_links;
+    std::vector<float> depth(n_values), velocity(n_values), ustar(n_values), shields(n_values),
+        froude(n_values);
 
     #pragma omp parallel for
     for (size_t i = 0; i < n_saved_steps; ++i) {
@@ -29,15 +30,15 @@ void WriteHydraulicsSeries(const ModelSetup& setup,
         for (size_t j = 0; j < n_keep_links; ++j) {
             const size_t local = keep_indices[j];
             // sed_params is indexed by global node index
-            const SedLinkParams& p = setup.sed_params[part.global_of[local]];
-            const hydraulics::HydraulicState hs = hydraulics::computeHydraulics(
-                results[local * n_steps + t], p.channel(), cfg.rho_s, cfg.wide_channel);
+            const SedLinkParams& link_params = setup.sed_params[part.global_of[local]];
+            const hydraulics::HydraulicState hydraulic_state = hydraulics::computeHydraulics(
+                results[local * n_steps + t], link_params.channel(), cfg.rho_s, cfg.wide_channel);
             const size_t idx = i * n_keep_links + j;
-            depth[idx] = hs.depth;
-            velocity[idx] = hs.velocity;
-            ustar[idx] = hs.ustar;
-            shields[idx] = hs.shields;
-            froude[idx] = hs.froude;
+            depth[idx] = hydraulic_state.depth;
+            velocity[idx] = hydraulic_state.velocity;
+            ustar[idx] = hydraulic_state.ustar;
+            shields[idx] = hydraulic_state.shields;
+            froude[idx] = hydraulic_state.froude;
         }
     }
 
@@ -64,8 +65,9 @@ void WriteSedimentSeries(const ModelSetup& setup,
     const size_t n_sed = sed.n_sed_steps;
     const size_t n_keep_links = keep_indices.size();
 
-    const size_t n = n_sed * n_keep_links;
-    std::vector<float> flux_out(n), hillslope_flux_out(n), rouse_out(n), conc_out(n);
+    const size_t n_values = n_sed * n_keep_links;
+    std::vector<float> flux_out(n_values), hillslope_flux_out(n_values), rouse_out(n_values),
+        conc_out(n_values);
     std::vector<int> sed_times(n_sed);
 
     for (size_t s = 0; s < n_sed; ++s) {

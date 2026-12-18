@@ -1,5 +1,4 @@
 #pragma once
-#include <cmath>
 
 // Well-mixed store of a conservative constituent in a channel link whose water storage obeys the
 // routing ODE (src/models/RHS.hpp):
@@ -12,22 +11,30 @@
 
 namespace mixed_store {
 
-    // Outflow rate constant k = v0 q^lambda / L, 1/s (q in m^3/s, L in m)
-    inline double outflowRate(double q, double v0, double lambda, double L) {
-        return v0 * std::pow(q, lambda) / L;
-    }
-
     struct Step {
-        double mass;      // mass held at the end of the step, kg
-        double exported;  // mass carried out by the outflow during the step, kg
+        double mass = 0.0;      // mass held at the end of the step, kg
+        double exported = 0.0;  // mass carried out by the outflow during the step, kg
     };
 
-    // Advances the store by dt_s seconds with inflow f_in (kg/s) and rate k (1/s, k > 0) held
-    // constant. exported = f_in dt - change in storage, so mass is conserved to round-off.
-    inline Step advance(double mass, double f_in, double k, double dt_s) {
-        const double gain = -std::expm1(-k * dt_s);  // 1 - exp(-k dt), accurate for small k dt
-        const double mass_new = mass - mass * gain + f_in * gain / k;
-        return {mass_new, f_in * dt_s - (mass_new - mass)};
-    }
+    /**
+     * @brief Outflow rate constant k = v0 q^lambda / L of the store.
+     * @param q Discharge, m^3/s.
+     * @param v0 Reference channel velocity of the routing ODE, m/s.
+     * @param lambda Exponent of the routing ODE.
+     * @param L Link length, m.
+     * @return k, 1/s.
+     */
+    double outflowRate(double q, double v0, double lambda, double L);
+
+    /**
+     * @brief Advances the store over one step with inflow and rate constant held constant.
+     * Exported mass = inflow over the step - change in storage, so mass is conserved to round-off.
+     * @param mass Mass held at the start of the step, kg.
+     * @param f_in Inflow, kg/s.
+     * @param k Outflow rate constant, 1/s; must be positive.
+     * @param dt_s Step length, s.
+     * @return Mass at the end of the step and mass exported during it.
+     */
+    Step advance(double mass, double f_in, double k, double dt_s);
 
 } // namespace mixed_store

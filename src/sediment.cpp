@@ -5,42 +5,44 @@
 #include "models/hydraulics.hpp"
 #include "models/mixed_store.hpp"
 #include "models/sediment_closures.hpp"
+#include "utils/units.hpp"
 
 size_t SupplyStepCount(size_t chunk_minutes, int supply_resolution) {
-    const size_t res = static_cast<size_t>(supply_resolution);
-    return (chunk_minutes + res - 1) / res;
+    const size_t resolution = static_cast<size_t>(supply_resolution);
+    return (chunk_minutes + resolution - 1) / resolution;
 }
 
 void SedimentResults::resize(size_t n_owned, size_t n_steps_sed) {
     n_sed_steps = n_steps_sed;
-    const size_t n = n_owned * n_sed_steps;
-    hillslope_flux.assign(n, 0.0f);
-    hillslope_conc.assign(n, 0.0);
-    total_flux.assign(n, 0.0f);
-    conc.assign(n, 0.0f);
-    rouse.assign(n, 0.0f);
+    const size_t n_values = n_owned * n_sed_steps;
+    hillslope_flux.assign(n_values, 0.0f);
+    hillslope_conc.assign(n_values, 0.0);
+    total_flux.assign(n_values, 0.0f);
+    conc.assign(n_values, 0.0f);
+    rouse.assign(n_values, 0.0f);
     hillslope_exported.assign(n_owned, 0.0);
 }
 
-std::pair<size_t, size_t> SupplyStepRange(size_t s,
+std::pair<size_t, size_t> SupplyStepRange(size_t supply_step,
   size_t n_steps,
   double supply_resolution,
   double dt) {
 
     // Rounded down and clamped to the chunk; at least one step
-    const size_t first = std::min(static_cast<size_t>(s * supply_resolution / dt), n_steps - 1);
-    const size_t end = std::clamp(static_cast<size_t>((s + 1) * supply_resolution / dt), first + 1, n_steps);
+    const size_t first = std::min(static_cast<size_t>(supply_step * supply_resolution / dt), n_steps - 1);
+    const size_t end = std::clamp(static_cast<size_t>((supply_step + 1) * supply_resolution / dt),
+                                  first + 1, n_steps);
     return {first, end};
 }
 
 double MeanDischargeOverSupplyStep(const std::vector<float>& results,
   size_t local,
   size_t n_steps,
-  size_t s,
+  size_t supply_step,
   double supply_resolution,
   double dt) {
 
-    const auto [first, end] = SupplyStepRange(s, n_steps, supply_resolution, dt);
+    const auto [first, end] = SupplyStepRange(supply_step, n_steps, supply_resolution, dt);
     const float* row = &results[local * n_steps];
     double sum = 0.0;
     for (size_t n = first; n < end; ++n) {
@@ -61,7 +63,7 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
     const ModelConfig& cfg = setup.config;
     const size_t n_sed = sed.n_sed_steps;
     const bool use_supply = setup.supply_info.has_value();
-    const double dt_s = cfg.dt * 60.0;
+    const double dt_s = cfg.dt * SECONDS_PER_MINUTE;
 
     #pragma omp parallel for schedule(runtime)
     for (size_t i = 0; i < nodes_at_level.size(); ++i) {
@@ -70,7 +72,7 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
         const size_t local = part.local_of[global];
 
         const NodeInfo& node = setup.node_map.at(global);
-        const SedLinkParams& p = setup.sed_params[global];
+        const SedLinkParams& link_params = setup.sed_params[global];
         const float* q_row = &results[local * n_steps];
 
         // Hillslope-sourced sediment, routed through this link's well-mixed store. Parents sit
@@ -88,8 +90,9 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
             parent_series.reserve(node.parents.size());
             for (size_t parent : node.parents) {
                 if (part.owns(parent)) {
-                    const size_t pl = part.local_of[parent];
-                    parent_series.emplace_back(&results[pl * n_steps], &sed.hillslope_conc[pl * n_sed]);
+                    const size_t parent_local = part.local_of[parent];
+                    parent_series.emplace_back(&results[parent_local * n_steps],
+                                               &sed.hillslope_conc[parent_local * n_sed]);
                 } else {
                     parent_series.emplace_back(ex.arrived.at(parent), ex.arrived_conc.at(parent));
                 }
@@ -99,14 +102,15 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
             double exported_chunk = 0.0;
             for (size_t s = 0; s < n_sed; ++s) {
                 // supply.data is kg m-2 hr-1
-                const double hill = supply.data[supply_row * supply.nTime + s] * A_h / 3600.0;  // kg/s
+                const double hillslope_supply =
+                    supply.data[supply_row * supply.nTime + s] * A_h / SECONDS_PER_HOUR;  // kg/s
                 const auto [first, end] = SupplyStepRange(s, n_steps, cfg.supply_resolution, cfg.dt);
 
                 double exported = 0.0;  // kg over this supply step
                 double volume = 0.0;    // m^3 of water over this supply step
                 for (size_t n = first; n < end; ++n) {
                     // Parents deliver their hourly concentration at their routing-step discharge
-                    double f_in = hill;
+                    double f_in = hillslope_supply;
                     for (const auto& [q_parent, c_parent] : parent_series) {
                         f_in += c_parent[s] * q_parent[n];
                     }
@@ -137,8 +141,8 @@ void ComputeSedimentAtLevel(const ModelSetup& setup,
             // TODO GCE: double check this...
             if (cfg.bed_source == 1) {
                 const double q = MeanDischargeOverSupplyStep(results, local, n_steps, s, cfg.supply_resolution, cfg.dt);
-                const auto hs = hydraulics::computeHydraulics(q, p.channel(), cfg.rho_s, cfg.wide_channel);
-                const auto bed = sediment::bedSourcedSuspension(hs, p.d50_mm, cfg.rho_s);
+                const auto hydraulic_state = hydraulics::computeHydraulics(q, link_params.channel(), cfg.rho_s, cfg.wide_channel);
+                const auto bed = sediment::bedSourcedSuspension(hydraulic_state, link_params.d50_mm, cfg.rho_s);
                 bed_sourced = bed.flux;
                 bed_conc = bed.flux / q;
                 rouse = bed.rouse;
@@ -159,7 +163,7 @@ double ImportedHillslopeMass(const ModelConfig& cfg,
   size_t n_steps,
   size_t n_sed) {
 
-    const double dt_s = cfg.dt * 60.0;
+    const double dt_s = cfg.dt * SECONDS_PER_MINUTE;
     double imported = 0.0;
     for (const auto& [parent, c_parent] : ex.arrived_conc) {
         const float* q_parent = ex.arrived.at(parent);

@@ -28,6 +28,8 @@ using namespace boost::numeric::odeint;
 #include "models/RHS.hpp"
 #include "utils/time.hpp"
 #include "utils/finite.hpp"
+#include "utils/run_errors.hpp"
+#include "utils/units.hpp"
 #include "I_O/sediment_params.hpp"
 #include "utils/level_timing.hpp"
 #include "sediment.hpp"
@@ -38,7 +40,13 @@ using namespace boost::numeric::odeint;
 /**
  * @brief Writes q_final, each owned link's discharge at the end of the chunk (the next
  * chunk's initial condition, set by the solver), to the snapshot file.
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
+ * @param q_final Discharge of each owned link at the end of the chunk, m^3/s.
  * @param stream_ids Stream ID of each owned link, in local index order.
+ * @param time_string Start time of the chunk, used in the file name.
+ * @param suffix File name suffix ("_rank<N>" in a distributed run, else empty).
+ * @param is_last_chunk True for the run's last chunk.
  */
 static void WriteSnapshot(const ModelSetup& setup,
                           const Partition& part,
@@ -61,6 +69,13 @@ static void WriteSnapshot(const ModelSetup& setup,
 /**
  * @brief Writes each link's largest value in the chunk, for links at or above
  * output.max_output_level.
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
+ * @param results Discharge of this rank's links, [local * n_steps + step], m^3/s.
+ * @param n_steps Routing steps in the chunk.
+ * @param stream_ids Stream ID of each owned link, in local index order.
+ * @param time_string Start time of the chunk, used in the file name.
+ * @param suffix File name suffix ("_rank<N>" in a distributed run, else empty).
  */
 static void WriteMaximum(const ModelSetup& setup,
                          const Partition& part,
@@ -107,6 +122,8 @@ static void WriteMaximum(const ModelSetup& setup,
 
 /**
  * @brief Chooses the links written to the time series files (output.flag 1 or 2).
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
  * @param keep_indices Filled with their LOCAL indices: a rank can only write series it computed.
  * @param keep_links Filled with their stream IDs, in the same order.
  */
@@ -138,6 +155,14 @@ static void SelectSeriesLinks(const ModelSetup& setup,
 
 /**
  * @brief Writes the discharge of the selected links every output.resolution minutes.
+ * @param setup The model setup.
+ * @param results Discharge of this rank's links, [local * n_steps + step], m^3/s.
+ * @param n_steps Routing steps in the chunk.
+ * @param keep_indices Local indices of the links to write.
+ * @param keep_links Stream IDs of the same links.
+ * @param sim_times Output times, minutes from the chunk start.
+ * @param time_string Start time of the chunk, used in the file name and time units.
+ * @param suffix File name suffix ("_rank<N>" in a distributed run, else empty).
  */
 static void WriteDischargeSeries(const ModelSetup& setup,
                                  const std::vector<float>& results,
@@ -181,11 +206,13 @@ static void WriteDischargeSeries(const ModelSetup& setup,
  * @brief Writes the output results to netCDF files.
  * This function writes the final time step as a snapshot and also writes time series data based on user-defined criteria.
  * @param setup The model setup containing configuration and node information.
+ * @param part This rank's partition of the links.
  * @param results The results vector containing the integrated values for each link.
  * @param n_steps The number of time steps in the simulation.
  * @param sim_times The vector of time points corresponding to the results.
  * @param q_final The vector to store final results for each link.
  * @param time_string A string representing the current time in the simulation.
+ * @param is_last_chunk True for the run's last chunk.
  * @param sed Sediment results for this chunk, on the supply grid. Unused unless sediment_flag is 1.
  */
 void writeOutput(const ModelSetup& setup,
@@ -612,9 +639,13 @@ private:
  * downstream ranks + change in the channel store.
  * The residual is round-off when the routing is conservative. On one rank the two
  * cross-rank terms are zero.
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
+ * @param sed This chunk's sediment results, with the stores at the end of the chunk.
  * @param supplied Mass supplied by the hillslopes of this rank's links in this chunk, kg.
  * @param imported Mass delivered by parents on other ranks in this chunk, kg.
  * @param store_before Total channel store of this rank at the start of the chunk, kg.
+ * @param tc Index of the chunk.
  */
 static void PrintHillslopeMassBalance(const ModelSetup& setup,
                                       const Partition& part,
@@ -846,8 +877,13 @@ void ProcessChunk(const ModelSetup& setup,
 }
 
 
-// Start index of each chunk within its own file. Runoff and supply folders may split their
-// files differently, so each gets its own offsets.
+/**
+ * @brief Start index of each chunk within its own file. Runoff and supply folders may split
+ * their files differently, so each gets its own offsets.
+ * @param info The folder's chunk layout.
+ * @param chunk_size Time steps per chunk.
+ * @return Start index of each chunk in its file.
+ */
 static std::vector<size_t> getChunkStart(const RunoffChunkInfo& info, size_t chunk_size) {
     std::vector<size_t> chunk_start(info.nchunks, 0);
     for (int tc = 1; tc < info.nchunks; ++tc) {
@@ -862,12 +898,18 @@ static std::vector<size_t> getChunkStart(const RunoffChunkInfo& info, size_t chu
  * @brief Checks one chunk of sediment supply against the runoff read for the same chunk.
  * Throws if the step counts differ or if any link owned by this rank is missing from the
  * supply file. Also calculates the mass of sediment associated with that supply file to
- * help verify that we aren't losing mass in the output
+ * help verify that we aren't losing mass in the output.
+ * @param setup The model setup.
+ * @param part This rank's partition of the links.
+ * @param runoff This chunk's runoff.
+ * @param supply This chunk's hillslope supply, kg m-2 hr-1.
+ * @param tc Index of the chunk.
+ * @return Mass supplied to this rank's links in the chunk, kg.
  */
 static double ValidateSupplyChunkAndCalculateMass(const ModelSetup& setup, const Partition& part,
                                 const RunoffData& runoff, const RunoffData& supply, int tc) {
     const std::string& supply_file = setup.supply_info->filenames[tc];
-    const double dt_hr = setup.config.supply_resolution / 60.0;
+    const double dt_hr = setup.config.supply_resolution / MINUTES_PER_HOUR;
     double mass = 0.0;
 
     if (supply.nTime != runoff.nTime) {
@@ -924,7 +966,7 @@ static double ValidateSupplyChunkAndCalculateMass(const ModelSetup& setup, const
  * and outputs the results to netCDF files.
  * @param setup The model setup containing configuration, node information, and other parameters.
  */
-void runRouting(const ModelSetup& setup, int rank, int n_ranks){
+static void routeAllChunks(const ModelSetup& setup, int rank, int n_ranks){
     std::cout << "_________________STARTING ROUTING_________________ \n" << std::endl;
     // Which links this rank owns. Without mpi.partition_file this is one rank owning
     // everything, with local index == global index, i.e. the behaviour before
@@ -1042,5 +1084,21 @@ void runRouting(const ModelSetup& setup, int rank, int n_ranks){
     std::cout << "__________________________________________________ \n" << std::endl;
 
     profiler.printSummary();
+}
+
+
+/**
+ * @brief Runs the routing (routeAllChunks); an error on any rank stops every rank with its
+ * message.
+ * @param setup The model setup containing configuration, node information, and other parameters.
+ * @param rank This process's MPI rank.
+ * @param n_ranks Number of MPI ranks.
+ */
+void runRouting(const ModelSetup& setup, int rank, int n_ranks){
+    try {
+        routeAllChunks(setup, rank, n_ranks);
+    } catch (const std::exception& e) {
+        abortRun(e);
+    }
 }
 // End of file: Tiger_HLM_Routing/src/routing.cpp
