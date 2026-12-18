@@ -8,7 +8,7 @@ time:
   calendar: "julian" # "no_leap" or "julian"
 
 solver:
-  rk4_level: 0
+  rk4_level: 0 # links at level <= rk4_level use fixed-step RK4, the rest the adaptive dopri5; -1 for none
   dt: 1.0
   rtol: 1E-4
   atol: 1E-6

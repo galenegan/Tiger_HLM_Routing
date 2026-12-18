@@ -17,7 +17,7 @@ struct ModelConfig {
     std::string calendar;
 
     // Solver
-    int rk4_level; // Level of RK4 solver, 1 for level 0, 2 for level 1
+    int rk4_level; // Links at level <= rk4_level use fixed-step RK4, the rest dopri5; -1: none use RK4
     double dt;
     double rtol;
     double atol;
@@ -97,6 +97,10 @@ struct ModelConfig {
     int omp_chunk; // chunk size for the schedule above, 0 for the OpenMP default
     bool snapshot_per_year = false; // write one snapshot at end of year instead of every chunk
 
+    // Signed comparison: a negative rk4_level converted to size_t would select every level
+    bool usesRK4(size_t level) const {
+        return rk4_level >= 0 && level <= static_cast<size_t>(rk4_level);
+    }
 };
 
 /**

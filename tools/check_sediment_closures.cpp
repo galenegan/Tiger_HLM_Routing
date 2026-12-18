@@ -192,6 +192,53 @@ void checkGrainSize() {
     }
 }
 
+// Coarse bed whose reference level a = 3 D90 lies above mid-depth over a range of flows: link
+// 420545987 of the 786-link network with the CONUS-built parameters (slope, width and Q_bf
+// from the sediment CSV, D50 from Tonina et al.). Flux must stay finite, start from near zero
+// when the depth first exceeds a, rise with Q, and be continuous where a crosses mid-depth.
+void checkCoarseShallowBed() {
+    const double slope = 0.021019;
+    const double B = hydraulics::solveWidth(3.12, 0.415, 2.045);
+    const double d50_mm = grain_size::toninaD50(slope, 4.5693399043841785).d50_mm;
+    const hydraulics::Channel channel{slope, MANNING_N, B, d50_mm};
+    std::printf("\nCoarse bed, D50 %.2f mm, a = %.4f m\n", d50_mm,
+                sediment::grainRoughness(d50_mm));
+
+    double prev_flux = 0.0, first_flux = -1.0, max_flux_upper = 0.0;
+    bool any_upper = false, any_lower = false;
+    for (double q = 1.4; q <= 20.0; q *= 1.002) {
+        const auto hs = hydraulics::computeHydraulics(q, channel, RHO_S, false);
+        const auto f = sediment::bedSourcedSuspension(hs, d50_mm, RHO_S);
+        const double a_over_h = sediment::referenceLevel(d50_mm, hs.depth) / hs.depth;
+        check(finite(f) && f.flux >= 0.0, "coarse bed: non-finite or negative flux", q);
+        check(f.flux >= prev_flux, "coarse bed: flux decreased with increasing Q", q);
+        prev_flux = f.flux;
+        if (f.suspending && first_flux < 0.0) first_flux = f.flux;
+        if (f.suspending && a_over_h > 0.5) {
+            any_upper = true;
+            max_flux_upper = std::max(max_flux_upper, f.flux);
+        }
+        if (f.suspending && a_over_h <= 0.5) any_lower = true;
+    }
+    std::printf("  first suspending flux %.4e kg/s; largest with a/h > 0.5 %.4e kg/s\n",
+                first_flux, max_flux_upper);
+    check(any_upper && any_lower, "coarse bed: sweep does not span a/h = 0.5", 0.0);
+    check(first_flux >= 0.0 && first_flux < 1e-2, "coarse bed: flux not near 0 at onset", 0.0);
+
+    // Same flow state on either side of h = 2a
+    const double a = sediment::grainRoughness(d50_mm);
+    const auto hs_mid = hydraulics::computeHydraulics(4.5, channel, RHO_S, false);
+    auto at_depth = [&](double h) {
+        hydraulics::HydraulicState hs = hs_mid;
+        hs.depth = h;
+        return sediment::bedSourcedSuspension(hs, d50_mm, RHO_S).flux;
+    };
+    const double below = at_depth(2.0 * a * (1.0 - 1e-9));
+    const double above = at_depth(2.0 * a * (1.0 + 1e-9));
+    std::printf("  flux at h = 2a (1 -/+ 1e-9): %.8e / %.8e kg/s\n", below, above);
+    check(below > 0.0 && close(below, above, 1e-6), "coarse bed: flux jumps where a = h/2", 4.5);
+}
+
 }  // namespace
 
 int main() {
@@ -200,6 +247,7 @@ int main() {
     checkEdgeCases();
     checkPlateau();
     checkGrainSize();
+    checkCoarseShallowBed();
     std::printf("\n%s: %d failure(s)\n", n_fail ? "FAILED" : "PASSED", n_fail);
     return n_fail ? 1 : 0;
 }

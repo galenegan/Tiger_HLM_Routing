@@ -132,7 +132,7 @@ static void warnUnstableFirstRK4Step(const ModelSetup& setup) {
     double q0_stable = std::numeric_limits<double>::infinity();  // largest q0 stable on every RK4 link
     for (const auto& [index, node] : setup.node_map) {
         // Integrated with RK4, by the same test as SolveLink
-        if (node.level > static_cast<size_t>(c.rk4_level)) continue;
+        if (!c.usesRK4(node.level)) continue;
         ++n_rk4;
         const double L = node.params[1];
         const double lambda = node.params[2];

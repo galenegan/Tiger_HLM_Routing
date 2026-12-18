@@ -284,7 +284,7 @@ static void SolveLink(const ModelSetup& setup,
 
     // Initialize the inflow series (y_p_series) for this link. This will be used to store inflow from parent nodes or boundary conditions
     std::vector<float> y_p_series(n_steps, 0.0);
-    size_t y_p_resolution = setup.config.dt; // Resolution in minutes for y_p_series, default to dt unless boundary conditions are used
+    size_t y_p_resolution = setup.config.dt; // Resolution in minutes for y_p_series: one entry per routing step
 
     //Check for BC
     bool has_bc = (setup.config.boundary_conditions_flag == 1) &&
@@ -292,12 +292,13 @@ static void SolveLink(const ModelSetup& setup,
     if (has_bc) {
         size_t bc_index = setup.boundary_conditions.idToIndex.at(node.stream_id);
         size_t nTime = setup.boundary_conditions.nTime;
-        size_t t_start = total_time_steps/setup.config.boundary_conditions_resolution; // Convert total_time_steps to units of boundary conditions
-        y_p_resolution = setup.config.boundary_conditions_resolution; // resolution in minutes for y_p_series if boundary conditions are used
-        size_t bc_steps = static_cast<size_t>(y_p_resolution / setup.config.dt); // How many ODE steps correspond to one BC time step
+        // y_p_series holds one value per routing step, as for parent inflow. Boundary record k
+        // covers minutes [k, k+1) * resolution from the run start; routing step n covers
+        // [n, n+1) * dt from the chunk start and takes the record holding its midpoint.
+        const double bc_resolution = setup.config.boundary_conditions_resolution;
         for (size_t step = 0; step < n_steps; ++step) {
-            // Map ODE step index to BC index
-            size_t bc_time_index = t_start + step / bc_steps;
+            const double t_mid = total_time_steps + (step + 0.5) * setup.config.dt;  // minutes
+            const size_t bc_time_index = static_cast<size_t>(t_mid / bc_resolution);
             if (bc_time_index < nTime) {
                 y_p_series[step] = static_cast<double>(
                     setup.boundary_conditions.data[bc_index * nTime + bc_time_index]
@@ -372,7 +373,7 @@ static void SolveLink(const ModelSetup& setup,
                 A_h,lambda_1,invtau);
 
         //integrator based on level
-        if(level <= setup.config.rk4_level){
+        if(setup.config.usesRK4(level)){
             integrate_const(rk4_stepper, rhs, q0, start_time, end_time, setup.config.dt, callback);
         }else{
             integrate_const(rk45_dopri_stepper,

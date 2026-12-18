@@ -307,6 +307,16 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
     config.dt = parser.getDouble("solver.dt");
     config.rtol = parser.getDouble("solver.rtol");
     config.atol = parser.getDouble("solver.atol");
+    if (config.rk4_level < -1) {
+        throw std::runtime_error("solver.rk4_level must be -1 (no link uses fixed-step RK4) or a "
+                                 "level >= 0, got " + std::to_string(config.rk4_level));
+    }
+#ifdef USE_GPU_LEVEL0
+    if (config.rk4_level < 0) {
+        throw std::runtime_error("solver.rk4_level = -1 is not available in a USE_GPU=1 build: "
+                                 "the GPU path solves level 0 with fixed-step RK4");
+    }
+#endif
     // Which traversal solves the network:
     // counter traversal is faster, level synchronous traversal is old behavior
     config.traversal = parser.getString("solver.traversal", "counter");
@@ -368,7 +378,18 @@ ModelConfig ConfigLoader::loadConfig(const std::string& filename) {
     config.boundary_conditions_resolution = parser.getInt("boundary_conditions.resolution");
     config.boundary_conditions_filename = parser.getString("boundary_conditions.filename");     
     config.boundary_conditions_varname = parser.getString("boundary_conditions.varname");
-    config.boundary_conditions_id_varname = parser.getString("boundary_conditions.id_varname"); 
+    config.boundary_conditions_id_varname = parser.getString("boundary_conditions.id_varname");
+    if (config.boundary_conditions_flag == 1) {
+        // Each boundary record must cover whole routing steps
+        const double steps_per_record = config.boundary_conditions_resolution / config.dt;
+        if (steps_per_record < 1.0 ||
+            std::abs(steps_per_record - std::round(steps_per_record)) > 1e-9 * steps_per_record) {
+            throw std::runtime_error("boundary_conditions.resolution (" +
+                                     std::to_string(config.boundary_conditions_resolution) +
+                                     " min) must be a whole multiple of solver.dt (" +
+                                     std::to_string(config.dt) + " min)");
+        }
+    }
 
     // Load reservoir routing
     config.reservoir_routing_flag = parser.getInt("reservoir.flag");

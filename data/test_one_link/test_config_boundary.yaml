@@ -1,0 +1,70 @@
+# Boundary-inflow test on the one-link domain: data/test_config.yaml with sediment off, a step
+# boundary inflow (generate_test_boundary.py: 0 before record 40, 1.0 m^3/s from record 40 on)
+# and outputs prefixed boundary_. Check against the run of data/test_config.yaml with:
+#   python tools/check_boundary_inflow.py data/test_one_link/outputs/mytimeseries_2026-01-01_00_00_00.nc \
+#       data/test_one_link/outputs/boundary_mytimeseries_2026-01-01_00_00_00.nc
+time:
+  start_date: 2026-01-01 00:00:00
+  calendar: "julian" # "no_leap" or "julian"
+
+solver:
+  rk4_level: 0
+  dt: 1.0
+  rtol: 1E-4
+  atol: 1E-6
+
+parameters:
+  filename: "./data/test_one_link/params.csv"
+
+sediment:
+  flag: 0 # 1 to include sediment transport and hydraulics calcs; 0 otherwise
+  wide_channel: 0  # 0 (default) solves Manning's equation for a rectangular channel; 1 uses the wide-channel approximation (depth << width)
+  params_file: "./data/test_one_link/sediment_params.csv"
+  hydraulics_file: "./data/test_one_link/outputs/boundary_hydraulics"
+  supply_folder: "./data/test_one_link/sed_supply/"  # hillslope yield NetCDF
+  supply_varname: "sed_yield"
+  supply_id_varname: "LinkID"
+  supply_resolution: 60  # minutes; interval of the sediment output; must equal runoff.resolution when hillslope_source is 1
+  rho_s: 2650.0  # sediment density, kg/m^3
+  bed_source: 1  # 0 disables resuspension from the bed
+  hillslope_source: 1  # 0 disables hillslope supply pathway
+  sediment_series_filepath: "./data/test_one_link/outputs/boundary_sediment"
+  # Links without d50_mm get D50 from Tonina et al. (2026) using q_bf_m3s, or, when that is also
+  # blank, Q_bf = q_bf_area_coef * drain_area_km2^q_bf_area_exp (m^3/s). No default coefficients.
+  # q_bf_area_coef: 0.0
+  # q_bf_area_exp: 0.0
+
+initial_conditions:
+  flag: 0 # 0 for constant, 1 for netcdf
+  initial_value: 1E-3
+  filename: "" #only for flag 1
+  varname: "" #only for flag 1
+  id_varname: "" #only for flag 1
+
+boundary_conditions:
+  flag: 1 #0 no BC. 1 for netcdf of time series to use as parents
+  filename: "./data/test_one_link/boundary/test_boundary.nc"
+  varname: "q_bc"
+  id_varname: "LinkID"
+  resolution: 60 # minutes per boundary record
+
+reservoir:
+  flag: 0 # 0 = no reservoirs, 1 use reservoirs
+  res_file: '' #list of IDs which have reservoirs
+
+runoff:
+  folder: "./data/test_one_link/runoff" # specify path to list of files
+  varname: "ro" #required if chunk_size > 0
+  id_varname: "LinkID" #required if chunk_size > 0
+  resolution: 60
+  chunk_size: 0  #Set to 0 to not chunk files. If > 0, it is the size of each chunk in resoluton. 
+
+output:
+  flag: 1 # 0 for no output, 1 for subset by level, 2 subset by list
+  level: 1 # only for flag 1
+  resolution: 15 # resolution in minutes (instantaneous output; 15 minute default)
+  link_list_filename: "0" # only for flag 2
+  series_filepath: "./data/test_one_link/outputs/boundary_mytimeseries" #creates timeseries_{time}.nc
+  snapshot_filepath: './data/test_one_link/outputs/boundary_snapshot' #create snapshot_{time}.nc
+  max_output: 0 # 0 for no max output, 1 for max output
+  max_output_filepath: './data/test_one_link/outputs/boundary_max_output' #create max_output_{time}.nc

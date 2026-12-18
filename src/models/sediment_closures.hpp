@@ -189,8 +189,13 @@ namespace sediment {
             // Shape of the log-law velocity profile
             double log_term = std::log(z / z0);
 
-            // Concentration profile, van Rijn (1984b) eq. 19a below mid-depth, 19b above
-            double c_rel = (z < 0.5 * h)
+            // Concentration profile, van Rijn (1984b) eq. 19a below mid-depth, 19b above.
+            // With a above mid-depth, 19b is not 1 at z = a and grows without bound as h
+            // approaches a, so the exponential is anchored at a instead: c/c_a =
+            // exp(-4 Z' (z - a) / h), which equals 19b when a = h/2.
+            double c_rel = (z_ref >= 0.5 * h)
+                         ? std::exp(-4.0 * Z_prime * (z - z_ref) / h)
+                         : (z < 0.5 * h)
                          ? std::pow((std::max(h - z, 0.0) / z) * (z_ref / (h - z_ref)), Z_prime)
                          : std::pow(z_ref / (h - z_ref), Z_prime) * std::exp(-4.0 * Z_prime * (z / h - 0.5));
             double c = rho_s * c_ref * c_rel;
